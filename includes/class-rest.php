@@ -166,6 +166,16 @@ final class Storyboards_REST {
 
 		register_rest_route(
 			self::NAMESPACE,
+			'/boards/(?P<id>\d+)/scenes/timeline',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( $this, 'update_timeline' ),
+				'permission_callback' => array( $this, 'can_manage' ),
+			)
+		);
+
+		register_rest_route(
+			self::NAMESPACE,
 			'/boards/(?P<id>\d+)/scenes/bulk-delete',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
@@ -687,7 +697,8 @@ final class Storyboards_REST {
 		$role     = $this->sanitize_role( $body['role'] ?? 'a_roll' );
 		$title    = sanitize_text_field( (string) ( $body['title'] ?? '' ) );
 		$duration = $this->sanitize_duration( $body['duration_sec'] ?? 3 );
-		$start    = $this->sanitize_start( $body['start_sec'] ?? 0 );
+		// No start_sec = not placed on the timeline yet.
+		$start = $this->sanitize_start_nullable( $body['start_sec'] ?? null );
 
 		$inserted = $wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 			$table,
@@ -701,7 +712,7 @@ final class Storyboards_REST {
 				'duration_sec'  => $duration,
 				'start_sec'     => $start,
 			),
-			array( '%d', '%d', '%s', '%s', '%s', '%s', '%d', '%d' )
+			array( '%d', '%d', '%s', '%s', '%s', '%s', '%f', '%f' )
 		);
 
 		if ( false === $inserted ) {
@@ -756,11 +767,11 @@ final class Storyboards_REST {
 		}
 		if ( array_key_exists( 'duration_sec', $body ) ) {
 			$data['duration_sec'] = $this->sanitize_duration( $body['duration_sec'] );
-			$format[]             = '%d';
+			$format[]             = '%f';
 		}
 		if ( array_key_exists( 'start_sec', $body ) ) {
-			$data['start_sec'] = $this->sanitize_start( $body['start_sec'] );
-			$format[]          = '%d';
+			$data['start_sec'] = $this->sanitize_start_nullable( $body['start_sec'] );
+			$format[]          = '%f';
 		}
 		$clear_image = array_key_exists( 'image_id', $body ) && null === $body['image_id'];
 
@@ -892,6 +903,78 @@ final class Storyboards_REST {
 			),
 			200
 		);
+	}
+
+	/**
+	 * POST /boards/{id}/scenes/timeline — save several scene placements at once.
+	 *
+	 * Body: { items: [ { id, start_sec|null, duration_sec?, role? } ] }
+	 *
+	 * @param WP_REST_Request $request Request.
+	 */
+	public function update_timeline( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		global $wpdb;
+
+		$board = $this->get_board_post( (int) $request['id'] );
+		if ( is_wp_error( $board ) ) {
+			return $board;
+		}
+
+		$body  = $request->get_json_params();
+		$items = is_array( $body ) && isset( $body['items'] ) && is_array( $body['items'] ) ? $body['items'] : array();
+		if ( empty( $items ) ) {
+			return new WP_Error( 'storyboards_invalid_timeline', __( 'No scenes to update.', 'storyboards' ), array( 'status' => 400 ) );
+		}
+
+		$table    = Storyboards_Activator::scenes_table();
+		$board_id = (int) $board->ID;
+		$existing = array_map(
+			'intval',
+			(array) $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->prepare( "SELECT id FROM {$table} WHERE storyboard_id = %d", $board_id )
+			)
+		);
+
+		foreach ( $items as $item ) {
+			if ( ! is_array( $item ) ) {
+				continue;
+			}
+			$scene_id = (int) ( $item['id'] ?? 0 );
+			if ( ! in_array( $scene_id, $existing, true ) ) {
+				continue;
+			}
+
+			$data   = array();
+			$format = array();
+			if ( array_key_exists( 'start_sec', $item ) ) {
+				$data['start_sec'] = $this->sanitize_start_nullable( $item['start_sec'] );
+				$format[]          = '%f';
+			}
+			if ( array_key_exists( 'duration_sec', $item ) ) {
+				$data['duration_sec'] = $this->sanitize_duration( $item['duration_sec'] );
+				$format[]             = '%f';
+			}
+			if ( array_key_exists( 'role', $item ) ) {
+				$data['role'] = $this->sanitize_role( $item['role'] );
+				$format[]     = '%s';
+			}
+			if ( empty( $data ) ) {
+				continue;
+			}
+
+			$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$table,
+				$data,
+				array(
+					'id'            => $scene_id,
+					'storyboard_id' => $board_id,
+				),
+				$format,
+				array( '%d', '%d' )
+			);
+		}
+
+		return new WP_REST_Response( $this->get_scenes_for_board( $board_id ), 200 );
 	}
 
 	/**
@@ -1126,7 +1209,7 @@ final class Storyboards_REST {
 	 * Aggregate scene count and duration for board IDs.
 	 *
 	 * @param int[] $board_ids Board post IDs.
-	 * @return array<int, array{scene_count:int,total_duration_sec:int}>
+	 * @return array<int, array{scene_count:int,total_duration_sec:float}>
 	 */
 	private function get_boards_stats( array $board_ids ): array {
 		$board_ids = array_values( array_filter( array_map( 'intval', $board_ids ) ) );
@@ -1138,12 +1221,12 @@ final class Storyboards_REST {
 		$table = Storyboards_Activator::scenes_table();
 		$in    = implode( ',', array_fill( 0, count( $board_ids ), '%d' ) );
 
-		// Duration counts A-roll only — B-roll overlays A-roll and does not extend program length.
+		// Program length = end of the last clip on any lane (placed scenes + audio).
 		// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$sql = $wpdb->prepare(
 			"SELECT storyboard_id,
 				COUNT(*) AS scene_count,
-				COALESCE(SUM(CASE WHEN role = 'a_roll' THEN duration_sec ELSE 0 END), 0) AS total_duration_sec
+				COALESCE(MAX(CASE WHEN start_sec IS NOT NULL THEN start_sec + duration_sec END), 0) AS total_duration_sec
 			FROM {$table}
 			WHERE storyboard_id IN ({$in})
 			GROUP BY storyboard_id",
@@ -1155,9 +1238,30 @@ final class Storyboards_REST {
 		$stats = array();
 		foreach ( (array) $rows as $row ) {
 			$stats[ (int) $row->storyboard_id ] = array(
-				'scene_count'         => (int) $row->scene_count,
-				'total_duration_sec'  => (int) $row->total_duration_sec,
+				'scene_count'        => (int) $row->scene_count,
+				'total_duration_sec' => (float) $row->total_duration_sec,
 			);
+		}
+
+		$audio_table = Storyboards_Activator::audio_table();
+		// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$audio_sql  = $wpdb->prepare(
+			"SELECT storyboard_id, MAX(start_sec + duration_sec) AS end_sec
+			FROM {$audio_table}
+			WHERE storyboard_id IN ({$in})
+			GROUP BY storyboard_id",
+			...$board_ids
+		);
+		$audio_rows = $wpdb->get_results( $audio_sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+		foreach ( (array) $audio_rows as $row ) {
+			$bid = (int) $row->storyboard_id;
+			if ( ! isset( $stats[ $bid ] ) ) {
+				$stats[ $bid ] = array(
+					'scene_count'        => 0,
+					'total_duration_sec' => 0.0,
+				);
+			}
+			$stats[ $bid ]['total_duration_sec'] = max( (float) $stats[ $bid ]['total_duration_sec'], (float) $row->end_sec );
 		}
 
 		return $stats;
@@ -1211,7 +1315,7 @@ final class Storyboards_REST {
 			'cover_image_id'     => $cover_id > 0 ? $cover_id : null,
 			'cover_url'          => $cover_url,
 			'scene_count'        => (int) ( $stats['scene_count'] ?? 0 ),
-			'total_duration_sec' => (int) ( $stats['total_duration_sec'] ?? 0 ),
+			'total_duration_sec' => (float) ( $stats['total_duration_sec'] ?? 0 ),
 			'modified'           => mysql_to_rfc3339( $post->post_modified_gmt ),
 			'created'            => mysql_to_rfc3339( $post->post_date_gmt ),
 		);
@@ -1337,8 +1441,8 @@ final class Storyboards_REST {
 			'title_raw'     => (string) $row->title,
 			'description'   => (string) $row->description,
 			'script'        => (string) $row->script,
-			'duration_sec'  => (int) $row->duration_sec,
-			'start_sec'     => isset( $row->start_sec ) ? (int) $row->start_sec : 0,
+			'duration_sec'  => (float) $row->duration_sec,
+			'start_sec'     => isset( $row->start_sec ) ? (float) $row->start_sec : null,
 			'image_id'      => $row->image_id ? (int) $row->image_id : null,
 			'image_url'     => $image_url,
 		);
@@ -1459,7 +1563,7 @@ final class Storyboards_REST {
 
 		$title    = sanitize_text_field( (string) $request->get_param( 'title' ) );
 		$start    = $this->sanitize_start( $request->get_param( 'start_sec' ) ?? 0 );
-		$duration = $this->sanitize_audio_duration( $request->get_param( 'duration_sec' ) ?? 1 );
+		$duration = $this->sanitize_audio_duration( $request->get_param( 'duration_sec' ) ?? 1, (float) self::AUDIO_MAX_SEC );
 		$track    = $this->sanitize_audio_track( $request->get_param( 'track' ) ?? 1 );
 
 		if ( '' === $title ) {
@@ -1476,9 +1580,11 @@ final class Storyboards_REST {
 				'title'         => $title,
 				'start_sec'     => $start,
 				'duration_sec'  => $duration,
+				'trim_start_sec'      => 0,
+				'source_duration_sec' => $duration,
 				'attachment_id' => (int) $attachment_id,
 			),
-			array( '%d', '%d', '%s', '%d', '%d', '%d' )
+			array( '%d', '%d', '%s', '%f', '%f', '%f', '%f', '%d' )
 		);
 
 		if ( false === $inserted ) {
@@ -1522,11 +1628,21 @@ final class Storyboards_REST {
 		}
 		if ( array_key_exists( 'start_sec', $body ) ) {
 			$data['start_sec'] = $this->sanitize_start( $body['start_sec'] );
-			$format[]          = '%d';
+			$format[]          = '%f';
 		}
 		if ( array_key_exists( 'duration_sec', $body ) ) {
-			$data['duration_sec'] = $this->sanitize_audio_duration( $body['duration_sec'] );
-			$format[]             = '%d';
+			// Clips may run past the recording; the rest plays as silence.
+			$data['duration_sec'] = $this->sanitize_audio_duration( $body['duration_sec'], 600.0 );
+			$format[]             = '%f';
+		}
+		if ( array_key_exists( 'trim_start_sec', $body ) ) {
+			$trim     = $this->snap_step( max( 0.0, (float) $body['trim_start_sec'] ) );
+			$max_trim = (float) $clip->source_duration_sec;
+			if ( $max_trim > 0 && $trim > $max_trim ) {
+				$trim = $max_trim;
+			}
+			$data['trim_start_sec'] = $trim;
+			$format[]               = '%f';
 		}
 		if ( array_key_exists( 'track', $body ) ) {
 			$data['track'] = $this->sanitize_audio_track( $body['track'] );
@@ -1625,8 +1741,10 @@ final class Storyboards_REST {
 			'storyboard_id' => (int) $row->storyboard_id,
 			'track'         => $this->sanitize_audio_track( $row->track ?? 1 ),
 			'title'         => (string) $row->title,
-			'start_sec'     => (int) $row->start_sec,
-			'duration_sec'  => (int) $row->duration_sec,
+			'start_sec'     => (float) $row->start_sec,
+			'duration_sec'  => (float) $row->duration_sec,
+			'trim_start_sec'      => (float) ( $row->trim_start_sec ?? 0 ),
+			'source_duration_sec' => (float) ( ( $row->source_duration_sec ?? 0 ) > 0 ? $row->source_duration_sec : $row->duration_sec ),
 			'attachment_id' => $row->attachment_id ? (int) $row->attachment_id : null,
 			'url'           => $url,
 		);
@@ -1642,45 +1760,47 @@ final class Storyboards_REST {
 	}
 
 	/**
-	 * Sanitize timeline start (0–7200 seconds).
+	 * Snap to the 0.2 s timeline grid.
 	 */
-	private function sanitize_start( mixed $value ): int {
-		$n = (int) $value;
-		if ( $n < 0 ) {
-			return 0;
-		}
-		if ( $n > 7200 ) {
-			return 7200;
-		}
-		return $n;
+	private function snap_step( float $n ): float {
+		return round( $n * 5 ) / 5;
 	}
 
 	/**
-	 * Sanitize duration (1–600 seconds).
+	 * Sanitize timeline start (0–7200 seconds, 0.2 s steps).
 	 */
-	private function sanitize_duration( mixed $value ): int {
-		$n = (int) $value;
-		if ( $n < 1 ) {
-			$n = 3;
-		}
-		if ( $n > 600 ) {
-			$n = 600;
-		}
-		return $n;
+	private function sanitize_start( mixed $value ): float {
+		$n = $this->snap_step( (float) $value );
+		return max( 0.0, min( 7200.0, $n ) );
 	}
 
 	/**
-	 * Sanitize recorded voiceover duration (1–20 seconds).
+	 * Like sanitize_start, but null / empty means "not placed".
 	 */
-	private function sanitize_audio_duration( mixed $value ): int {
-		$n = (int) $value;
-		if ( $n < 1 ) {
-			$n = 1;
+	private function sanitize_start_nullable( mixed $value ): ?float {
+		if ( null === $value || '' === $value ) {
+			return null;
 		}
-		if ( $n > self::AUDIO_MAX_SEC ) {
-			$n = self::AUDIO_MAX_SEC;
+		return $this->sanitize_start( $value );
+	}
+
+	/**
+	 * Sanitize duration (0.2–600 seconds, 0.2 s steps).
+	 */
+	private function sanitize_duration( mixed $value ): float {
+		$n = (float) $value;
+		if ( $n <= 0 ) {
+			$n = 3.0;
 		}
-		return $n;
+		return max( 0.2, min( 600.0, $this->snap_step( $n ) ) );
+	}
+
+	/**
+	 * Sanitize audio clip duration (0.2 s steps, capped at $max).
+	 */
+	private function sanitize_audio_duration( mixed $value, float $max ): float {
+		$n = $this->snap_step( (float) $value );
+		return max( 0.2, min( $max, $n ) );
 	}
 
 	/**

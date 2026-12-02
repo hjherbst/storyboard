@@ -66,6 +66,9 @@ export const api = {
   deleteScene: (id) => request(`/scenes/${id}`, { method: 'DELETE' }),
   reorderScenes: (boardId, ids) =>
     request(`/boards/${boardId}/scenes/reorder`, { method: 'POST', body: { ids } }),
+  /** Save several scene placements at once: items = [{ id, start_sec|null, duration_sec?, role? }]. */
+  updateTimeline: (boardId, items) =>
+    request(`/boards/${boardId}/scenes/timeline`, { method: 'POST', body: { items } }),
   bulkDeleteScenes: (boardId, ids) =>
     request(`/boards/${boardId}/scenes/bulk-delete`, { method: 'POST', body: { ids } }),
   uploadSceneImage: async (sceneId, blob, filename = 'scene.webp') => {

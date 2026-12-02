@@ -2544,3 +2544,322 @@ a.sb-menu-item {
     width: 100%;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Timeline: trim handles, insert marker, "not placed" sidebar
+   ------------------------------------------------------------------------ */
+.sb-timeline-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.sb-timeline-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.sb-unplaced-toggle.is-active {
+  background: color-mix(in srgb, var(--sb-text) 8%, var(--sb-bg));
+}
+
+.sb-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25em;
+  padding: 0 0.35em;
+  margin-left: 0.25em;
+  border-radius: 999px;
+  background: var(--sb-text);
+  color: var(--sb-bg);
+  font-size: 0.78em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Drag handles on A-roll / B-roll / audio clips */
+.sb-clip-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: min(10px, 38%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.sb-clip-handle.is-left {
+  left: 0;
+}
+
+.sb-clip-handle.is-right {
+  right: 0;
+}
+
+.sb-clip-handle::after {
+  content: "";
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--sb-clip-accent, var(--sb-text));
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.sb-clip-handle.is-left::after {
+  left: 2px;
+}
+
+.sb-clip-handle.is-right::after {
+  right: 2px;
+}
+
+.sb-film-clip:hover .sb-clip-handle::after,
+.sb-film-clip.is-trimming .sb-clip-handle::after {
+  opacity: 0.85;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .sb-clip-handle {
+    width: min(16px, 42%);
+  }
+
+  .sb-clip-handle::after {
+    opacity: 0.7;
+  }
+}
+
+.sb-film-clip.is-trimming {
+  z-index: 8;
+  outline: 1px solid color-mix(in srgb, var(--sb-text) 35%, transparent);
+}
+
+.sb-trim-tip {
+  position: fixed;
+  z-index: 100002;
+  pointer-events: none;
+  transform: translate(-50%, -150%);
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  background: var(--sb-text);
+  color: var(--sb-bg);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Wave covers the whole recording; the clip crops it. */
+.sb-film-clip.is-audio .sb-audio-wave-host {
+  flex: 0 0 auto;
+}
+
+/* Insert marker set by "+" / a click in a lane */
+.sb-lane-target {
+  position: absolute;
+  top: 0.2rem;
+  bottom: 0.2rem;
+  z-index: 4;
+  box-sizing: border-box;
+  border: 2px dashed color-mix(in srgb, var(--sb-text) 55%, transparent);
+  background: color-mix(in srgb, var(--sb-text) 6%, transparent);
+  pointer-events: none;
+}
+
+.sb-lane-target.is-a_roll {
+  border-color: var(--sb-a-roll);
+  background: color-mix(in srgb, var(--sb-a-roll) 10%, transparent);
+}
+
+.sb-lane-target.is-b_roll {
+  border-color: var(--sb-b-roll);
+  background: color-mix(in srgb, var(--sb-b-roll) 10%, transparent);
+}
+
+.sb-lane-track.is-aroll.is-drop-target,
+.sb-lane-track.is-broll.is-drop-target {
+  background: color-mix(in srgb, var(--sb-text) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-text) 30%, transparent);
+}
+
+/* Sidebar: scenes that are not on the timeline */
+.sb-unplaced {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.7rem;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius);
+  background: var(--sb-bg);
+}
+
+.sb-unplaced.is-drop-target {
+  outline: 2px dashed var(--sb-text);
+  outline-offset: -2px;
+}
+
+.sb-unplaced-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sb-unplaced-hint,
+.sb-unplaced-empty {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--sb-muted);
+}
+
+.sb-unplaced-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sb-unplaced-card {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.35rem;
+  border: 1px solid var(--sb-border);
+  border-radius: var(--sb-radius);
+  background: var(--sb-bg);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sb-unplaced-card:hover,
+.sb-unplaced-card:focus-visible {
+  background: var(--sb-surface-2);
+}
+
+.sb-unplaced-card.is-dragging {
+  opacity: 0.4;
+}
+
+.sb-unplaced-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--sb-surface-2);
+}
+
+.sb-unplaced-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.sb-unplaced-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+
+.sb-unplaced-meta strong,
+.sb-unplaced-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-unplaced-meta span {
+  color: var(--sb-muted);
+  font-size: 0.74rem;
+}
+
+.sb-unplaced-card.role-b_roll {
+  border-left: 3px solid var(--sb-b-roll);
+}
+
+.sb-unplaced-card.role-a_roll {
+  border-left: 3px solid var(--sb-a-roll);
+}
+
+.sb-drag-ghost {
+  position: fixed;
+  z-index: 100002;
+  height: 3rem;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--sb-clip-accent, var(--sb-text));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sb-clip-accent, var(--sb-text)) 30%, var(--sb-bg));
+  opacity: 0.8;
+  pointer-events: none;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sb-drag-ghost.role-a_roll {
+  --sb-clip-accent: var(--sb-a-roll);
+}
+
+.sb-drag-ghost.role-b_roll {
+  --sb-clip-accent: var(--sb-b-roll);
+}
+
+.sb-frame-badge.is-unplaced {
+  background: color-mix(in srgb, var(--sb-text) 12%, var(--sb-bg));
+  color: var(--sb-text);
+}
+
+@media (min-width: 900px) {
+  .sb-timeline-block.has-sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 17rem;
+    gap: 1rem;
+    align-items: start;
+  }
+
+  .sb-app.sb-timeline-mode .sb-timeline-block.has-sidebar .sb-timeline-wrap {
+    margin-inline: 0;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .sb-unplaced {
+    position: sticky;
+    top: 0.75rem;
+    max-height: calc(100vh - 1.5rem);
+    overflow: auto;
+  }
+}
+
+@media (max-width: 899px) {
+  .sb-timeline-block.has-sidebar {
+    padding-bottom: min(46vh, 22rem);
+  }
+
+  .sb-unplaced {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    max-height: 46vh;
+    overflow: auto;
+    border-radius: 12px 12px 0 0;
+    padding-bottom: calc(0.7rem + var(--sb-safe-bottom));
+    box-shadow: 0 -8px 28px color-mix(in srgb, var(--sb-text) 14%, transparent);
+  }
+}

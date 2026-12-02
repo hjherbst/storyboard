@@ -56,6 +56,12 @@ const state = {
   playbackAudioEls: new Map(),
   /** Timeline horizontal zoom: 1 = 24s fill the viewport width. */
   timelineZoom: 1,
+  /** Sidebar with scenes that are not on the timeline yet. */
+  unplacedOpen: false,
+  /** Insert marker set by "+" / click in a lane: { lane: 'a_roll'|'b_roll', sec } | null. */
+  laneTarget: null,
+  /** "Sort by timeline" confirmation: { step, code, ids, placed, unplaced } | null. */
+  pendingSort: null,
 };
 
 const AUDIO_MAX_SEC = 20;
@@ -66,6 +72,14 @@ const LANE_LABEL_PX = 52; // 3.25rem @ 16px — keep playhead aligned with track
 const TIMELINE_BASE_SEC = 24; // seconds visible at zoom = 1
 const TIMELINE_ZOOM_MIN = 0.4;
 const TIMELINE_ZOOM_MAX = 4;
+const TIMELINE_STEP = 0.2; // seconds — smallest step for position and length
+const STEPS_PER_SEC = Math.round(1 / TIMELINE_STEP);
+const MIN_CLIP_SEC = 0.2;
+const MAX_CLIP_SEC = 600;
+const NEW_SCENE_SEC = 3;
+const TARGET_MARK_SEC = 2; // width of the dashed insert marker
+const UNPLACED_OPEN_KEY = 'storyboardsUnplacedOpen';
+state.unplacedOpen = readUnplacedOpen();
 let timelinePinching = false;
 /** Active timeline clip drag; aborted when a pinch-zoom starts mid-gesture. */
 let activeTimelineDrag = null;
@@ -93,6 +107,44 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function readUnplacedOpen() {
+  try {
+    return window.localStorage.getItem(UNPLACED_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function persistUnplacedOpen() {
+  try {
+    window.localStorage.setItem(UNPLACED_OPEN_KEY, state.unplacedOpen ? '1' : '0');
+  } catch {
+    /* storage unavailable — keep in memory only */
+  }
+}
+
+/** Snap seconds to the 0.2 s timeline grid. */
+function snapSec(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * STEPS_PER_SEC) / STEPS_PER_SEC;
+}
+
+/** "3" or "3.4" (locale decimal separator). */
+function fmtSec(value) {
+  const n = Math.round((Number(value) || 0) * 10) / 10;
+  try {
+    return n.toLocaleString(document.documentElement.lang || undefined, { maximumFractionDigits: 1 });
+  } catch {
+    return String(n);
+  }
+}
+
+/** A scene is on the timeline when it has a start (null = not placed). */
+function isPlaced(scene) {
+  return scene?.start_sec != null && Number.isFinite(Number(scene.start_sec));
+}
+
 function roleLabel(role) {
   if (role === 'b_roll') return t.bRoll;
   if (role === 'voiceover') return t.voiceover;
@@ -103,17 +155,17 @@ function aspectClass(aspect) {
   return aspect === '9:16' ? 'is-916' : 'is-169';
 }
 
-function totalDuration(scenes) {
-  return scenes
-    .filter((s) => (s.role || 'a_roll') === 'a_roll')
-    .reduce((sum, s) => sum + (s.duration_sec || 3), 0);
+/** Program length: end of the last clip on any lane (placed scenes + audio). */
+function totalDuration() {
+  return programEndSec();
 }
 
 function formatTotal(sec) {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  if (m === 0) return `${s}s`;
-  return `${m}m ${String(s).padStart(2, '0')}s`;
+  const total = Math.round((Number(sec) || 0) * 10) / 10;
+  const m = Math.floor(total / 60);
+  const s = total - m * 60;
+  if (m === 0) return `${fmtSec(s)}s`;
+  return `${m}m ${String(Math.floor(s)).padStart(2, '0')}s`;
 }
 
 function showToast(message) {
@@ -297,6 +349,8 @@ function render() {
     root.insertAdjacentHTML('beforeend', renderAudioSheet());
   } else if (state.sheet === 'confirmDeleteBoard') {
     root.insertAdjacentHTML('beforeend', renderConfirmDeleteBoard());
+  } else if (state.sheet === 'sortTimeline') {
+    root.insertAdjacentHTML('beforeend', renderSortTimelineSheet());
   }
 
   document.body.classList.toggle(
@@ -504,6 +558,13 @@ function renderBoardView() {
           <button type="button" class="sb-menu-item" data-action="export-fcp-media" data-id="${board.id}" role="menuitem">
             ${esc(t.exportFcpMedia || 'Export Final Cut + Media')}
           </button>
+          ${
+            state.scenes.length
+              ? `<button type="button" class="sb-menu-item" data-action="sort-by-timeline" role="menuitem">
+            ${esc(t.sortByTimeline || 'Sort by timeline')}
+          </button>`
+              : ''
+          }
           <button type="button" class="sb-menu-item is-danger" data-action="delete-board" data-id="${board.id}" role="menuitem">
             ${esc(t.delete)}
           </button>
@@ -627,7 +688,8 @@ function renderSceneList() {
             }
             <div class="sb-frame-badges">
               <span class="sb-frame-badge role-${esc(s.role)}">${esc(roleLabel(s.role))}</span>
-              <span class="sb-frame-badge">${esc(String(s.duration_sec))}s</span>
+              <span class="sb-frame-badge">${esc(fmtSec(s.duration_sec))}s</span>
+              ${isPlaced(s) ? '' : `<span class="sb-frame-badge is-unplaced">${esc(t.notPlaced || 'Not placed')}</span>`}
             </div>
           </div>
           <div class="sb-scene-info">
@@ -682,7 +744,7 @@ function formatSpeakEstimate(sec) {
 
 function scriptDurLabel(script, fallbackSec) {
   const text = String(script || '').trim();
-  if (!text) return `${fallbackSec || 3}s`;
+  if (!text) return `${fmtSec(fallbackSec || 3)}s`;
   return formatSpeakEstimate(estimateSpeakSec(text));
 }
 
@@ -943,62 +1005,61 @@ function timelinePxPerSec() {
   return (w / TIMELINE_BASE_SEC) * clampTimelineZoom(state.timelineZoom);
 }
 
-function layoutARoll() {
-  let cursor = 0;
+/** Placed scenes of one lane (a_roll | b_roll), sorted by start. */
+function layoutLane(role) {
   return state.scenes
-    .filter((s) => s.role === 'a_roll')
-    .map((s) => {
-      const dur = Math.max(1, Number(s.duration_sec) || 3);
-      const item = { ...s, start: cursor, dur };
-      cursor += dur;
-      return item;
-    });
+    .filter((s) => s.role === role && isPlaced(s))
+    .map((s) => ({
+      ...s,
+      start: Math.max(0, snapSec(s.start_sec)),
+      dur: Math.max(MIN_CLIP_SEC, snapSec(Number(s.duration_sec) || NEW_SCENE_SEC)),
+    }))
+    .sort((a, b) => a.start - b.start || Number(a.id) - Number(b.id));
 }
 
-/** Packed A-roll time for scenes[0..index) (sort order). */
-function aRollTimeAtSortIndex(index) {
-  let t = 0;
-  const scenes = state.scenes || [];
-  const end = Math.max(0, Math.min(Number(index) || 0, scenes.length));
-  for (let i = 0; i < end; i += 1) {
-    const s = scenes[i];
-    if ((s.role || 'a_roll') !== 'a_roll') continue;
-    t += Math.max(1, Number(s.duration_sec) || 3);
-  }
-  return t;
+function layoutARoll() {
+  return layoutLane('a_roll');
+}
+
+function sceneDur(scene) {
+  return Math.max(MIN_CLIP_SEC, snapSec(Number(scene?.duration_sec) || NEW_SCENE_SEC));
 }
 
 /**
- * Shift B-roll + audio that start at/after atSec by deltaSec (timeline ripple).
- * A-roll timing follows sort order + duration packing automatically.
+ * Where a clip of `dur` lands in a lane when dropped at `desiredStart`, and which
+ * clips to the right have to move out of its way (insert-with-shift).
+ * - Dropped inside a clip: snaps to the nearer edge of that clip.
+ * - Clips that would overlap are pushed right; a gap absorbs the shift.
+ * @returns {{ start: number, moved: { id: number, start_sec: number }[] }}
  */
-async function rippleTimelineFrom(atSec, deltaSec) {
-  const at = Math.max(0, Math.round(Number(atSec) || 0));
-  const delta = Math.round(Number(deltaSec) || 0);
-  if (!delta) return;
+function planLaneInsert(lane, desiredStart, dur, movingId = null) {
+  const length = Math.max(MIN_CLIP_SEC, snapSec(dur));
+  const others = layoutLane(lane)
+    .filter((c) => Number(c.id) !== Number(movingId))
+    .sort((a, b) => a.start - b.start);
 
-  const sceneJobs = (state.scenes || [])
-    .filter((s) => s.role === 'b_roll' && Number(s.start_sec) >= at)
-    .map((s) =>
-      api.updateScene(s.id, { start_sec: Math.max(0, Number(s.start_sec) + delta) }).then((updated) => {
-        state.scenes = state.scenes.map((row) =>
-          Number(row.id) === Number(updated.id) ? { ...row, ...updated } : row
-        );
-      })
-    );
+  let start = Math.max(0, snapSec(desiredStart));
+  const inside = others.find((c) => start > c.start + 1e-6 && start < c.start + c.dur - 1e-6);
+  if (inside) {
+    start = start - inside.start <= inside.dur / 2 ? inside.start : inside.start + inside.dur;
+  }
 
-  const audioJobs = (state.audio || [])
-    .filter((a) => Number(a.start_sec) >= at)
-    .map((a) =>
-      api.updateAudio(a.id, { start_sec: Math.max(0, Number(a.start_sec) + delta) }).then((updated) => {
-        state.audio = state.audio.map((row) =>
-          Number(row.id) === Number(updated.id) ? { ...row, ...updated } : row
-        );
-      })
-    );
+  let cursor = start + length;
+  const moved = [];
+  for (const c of others) {
+    if (c.start < start - 1e-6) continue;
+    if (c.start >= cursor - 1e-6) break;
+    const next = snapSec(cursor);
+    moved.push({ id: Number(c.id), start_sec: next });
+    cursor = next + c.dur;
+  }
+  return { start: snapSec(start), moved };
+}
 
-  if (!sceneJobs.length && !audioJobs.length) return;
-  await Promise.all([...sceneJobs, ...audioJobs]);
+/** Save several scene placements in one request; replaces state.scenes. */
+async function saveTimelineItems(items) {
+  if (!items.length || !state.board?.id) return;
+  state.scenes = await api.updateTimeline(state.board.id, items);
 }
 
 function insertBetweenButton(afterId, { className = 'sb-insert-after' } = {}) {
@@ -1011,95 +1072,39 @@ function insertBetweenButton(afterId, { className = 'sb-insert-after' } = {}) {
 }
 
 function layoutBRoll() {
-  return state.scenes
-    .filter((s) => s.role === 'b_roll')
-    .map((s) => ({
-      ...s,
-      start: Math.max(0, Number(s.start_sec) || 0),
-      dur: Math.max(1, Number(s.duration_sec) || 3),
-    }));
-}
-
-function rangesOverlap(a0, a1, b0, b1) {
-  return a0 < b1 && a1 > b0;
-}
-
-/** Place B-roll without overlapping other B-rolls; prefer start nearest to desired. */
-function resolveBRollStart(desiredStart, dur, excludeId = null) {
-  const length = Math.max(1, Number(dur) || 1);
-  const others = layoutBRoll()
-    .filter((b) => Number(b.id) !== Number(excludeId))
-    .sort((a, b) => a.start - b.start);
-
-  let start = Math.max(0, Math.round(Number(desiredStart) || 0));
-
-  const overlaps = (s) =>
-    others.some((o) => rangesOverlap(s, s + length, o.start, o.start + o.dur));
-
-  if (!overlaps(start)) return start;
-
-  const candidates = [0];
-  for (const o of others) {
-    candidates.push(o.start + o.dur);
-    candidates.push(Math.max(0, o.start - length));
-  }
-  candidates.sort((a, b) => Math.abs(a - start) - Math.abs(b - start) || a - b);
-
-  for (const c of candidates) {
-    const s = Math.max(0, Math.round(c));
-    if (!overlaps(s)) return s;
-  }
-
-  const last = others[others.length - 1];
-  return last ? last.start + last.dur : 0;
-}
-
-/**
- * Initial B-roll start: centered under the A-roll that precedes this new clip
- * in scene order (last A-roll when appending from the editor).
- */
-function defaultBRollStart(durationSec) {
-  const dur = Math.max(1, Number(durationSec) || 3);
-  const aLayout = layoutARoll();
-  let anchor = null;
-  for (const s of state.scenes) {
-    if (s.role === 'a_roll') {
-      const hit = aLayout.find((a) => Number(a.id) === Number(s.id));
-      if (hit) anchor = hit;
-    }
-  }
-  if (!anchor && aLayout.length) {
-    anchor = aLayout[aLayout.length - 1];
-  }
-
-  const desired = anchor
-    ? Math.max(0, Math.round(anchor.start + (anchor.dur - dur) / 2))
-    : 0;
-
-  return resolveBRollStart(desired, dur, null);
+  return layoutLane('b_roll');
 }
 
 function layoutAudio(track = null) {
   return (state.audio || [])
     .filter((a) => (track == null ? true : Number(a.track || 1) === Number(track)))
-    .map((a) => ({
-      ...a,
-      track: Number(a.track) === 2 ? 2 : 1,
-      start: Math.max(0, Number(a.start_sec) || 0),
-      dur: Math.max(1, Number(a.duration_sec) || 1),
-    }));
+    .map((a) => {
+      const dur = Math.max(MIN_CLIP_SEC, snapSec(Number(a.duration_sec) || 1));
+      const trim = Math.max(0, snapSec(Number(a.trim_start_sec) || 0));
+      const source = Math.max(MIN_CLIP_SEC, snapSec(Number(a.source_duration_sec) || dur));
+      return {
+        ...a,
+        track: Number(a.track) === 2 ? 2 : 1,
+        start: Math.max(0, snapSec(a.start_sec)),
+        dur,
+        trim,
+        source,
+      };
+    });
+}
+
+/** End of the last clip on any lane (0 when the timeline is empty). */
+function programEndSec() {
+  const ends = [...layoutARoll(), ...layoutBRoll(), ...layoutAudio()].map((c) => c.start + c.dur);
+  return ends.length ? Math.max(...ends) : 0;
 }
 
 function timelineEndSec() {
-  const ends = [
-    ...layoutARoll().map((c) => c.start + c.dur),
-    ...layoutBRoll().map((c) => c.start + c.dur),
-    ...layoutAudio().map((c) => c.start + c.dur),
-  ];
+  const ends = [programEndSec()];
   if (state.recording) {
     ends.push(Number(state.recordInsertSec || 0) + AUDIO_MAX_SEC);
   }
-  return Math.max(24, ...(ends.length ? ends : [0]), 24);
+  return Math.max(24, ...ends);
 }
 
 function clampPlayhead(sec) {
@@ -1146,7 +1151,7 @@ function playheadLeftPx(sec = state.playheadSec) {
 
 function filmstripFrames(clip, pxPerSec) {
   const frames = [];
-  for (let i = 0; i < clip.dur; i += 1) {
+  for (let i = 0; i < Math.ceil(clip.dur - 1e-6); i += 1) {
     frames.push(`
       <span class="sb-frame-cell" style="width:${pxPerSec}px">
         ${
@@ -1283,28 +1288,37 @@ function renderFilmstripClip(clip, { draggable = false, kind = 'scene' } = {}) {
   const dragAttr = draggable && canManage
     ? `data-drag="${kind}" data-id="${clip.id}"`
     : '';
-  const title = kind === 'audio' ? clip.title : clip.title;
+  const title = clip.title;
   const widthPx = clip.dur * px;
   let body = filmstripFrames(clip, px);
+  let audioAttrs = '';
   if (kind === 'audio') {
-    const bars = barCountForWidth(widthPx);
+    // The wave covers the whole recording; the clip crops it (trim) and leaves the rest empty (silence).
+    const sourceW = Math.max(4, clip.source * px);
+    const bars = barCountForWidth(sourceW);
     const cacheKey = `${clip.id}:${bars}`;
     const peaks = waveformCache.get(cacheKey) || seededPeaks(clip.id, bars);
-    body = `<span class="sb-audio-wave-host" data-wave-id="${esc(String(clip.id))}" data-wave-url="${esc(clip.url || '')}" data-wave-width="${widthPx}">${renderWaveformSvg(peaks, widthPx)}</span>`;
+    body = `<span class="sb-audio-wave-host" data-wave-id="${esc(String(clip.id))}" data-wave-url="${esc(clip.url || '')}" data-wave-width="${sourceW}" style="width:${sourceW}px;margin-left:${-clip.trim * px}px">${renderWaveformSvg(peaks, sourceW)}</span>`;
+    audioAttrs = `data-trim-start="${clip.trim}" data-source="${clip.source}"`;
   }
+  const handles = canManage && (kind === 'audio' || kind === 'scene')
+    ? `<span class="sb-clip-handle is-left" data-trim="start" aria-hidden="true"></span><span class="sb-clip-handle is-right" data-trim="end" aria-hidden="true"></span>`
+    : '';
   // 1px gutter so abutting clips stay visually separated.
   const boxWidth = Math.max(4, widthPx - 1);
   return `
     <div class="sb-film-clip ${kind === 'audio' ? 'is-audio' : `role-${esc(clip.role || '')}`}${draggable ? ' is-draggable' : ''}"
          style="left:${clip.start * px}px;width:${boxWidth}px"
-         title="${esc(title)} (${clip.dur}s)"
+         title="${esc(title)} (${esc(fmtSec(clip.dur))}s)"
          data-action="${action}"
          data-id="${clip.id}"
          data-start="${clip.start}"
          data-dur="${clip.dur}"
+         ${audioAttrs}
          ${dragAttr}>
       <div class="sb-film-strip">${body}</div>
       <span class="sb-film-label">${esc(title)}</span>
+      ${handles}
     </div>`;
 }
 
@@ -1331,23 +1345,64 @@ function laneAddButton(lane, track = 1) {
       title="${esc(label)}">+</button>`;
 }
 
+function renderUnplacedSidebar() {
+  if (!canManage || !state.unplacedOpen) return '';
+  const unplaced = state.scenes.filter((s) => !isPlaced(s));
+  const target = state.laneTarget;
+  const newLabel = target ? (t.newSceneHere || 'New scene here') : (t.newSceneUnplaced || 'New scene');
+  const hint = target
+    ? (t.placeAtTarget || 'Click a scene to place it at the marker.')
+    : (t.placeAtPlayhead || 'Click a scene to place it at the playhead, or drag it onto the timeline.');
+
+  const cards = unplaced
+    .map((s) => {
+      const thumb = s.image_url
+        ? `<img src="${esc(s.image_url)}" alt="" draggable="false">`
+        : `<span class="sb-frame-empty"></span>`;
+      return `
+        <li class="sb-unplaced-card role-${esc(s.role)}" data-unplaced-id="${s.id}" tabindex="0" role="button" aria-label="${esc(s.title)}">
+          <div class="sb-unplaced-thumb">${thumb}</div>
+          <div class="sb-unplaced-meta">
+            <strong>${esc(s.title)}</strong>
+            <span>${esc(roleLabel(s.role))} · ${esc(fmtSec(sceneDur(s)))}s</span>
+          </div>
+        </li>`;
+    })
+    .join('');
+
+  return `
+    <aside class="sb-unplaced" id="sb-unplaced" aria-label="${esc(t.unplacedScenes || 'Not placed')}">
+      <div class="sb-unplaced-head">
+        <strong>${esc(t.unplacedScenes || 'Not placed')}</strong>
+        <button type="button" class="sb-icon-btn" data-action="toggle-unplaced" aria-label="${esc(t.close)}">✕</button>
+      </div>
+      <button type="button" class="sb-btn sb-btn-primary sb-unplaced-new" data-action="new-unplaced-scene">${esc(newLabel)}</button>
+      ${
+        unplaced.length
+          ? `<p class="sb-unplaced-hint">${esc(hint)}</p><ul class="sb-unplaced-list">${cards}</ul>`
+          : `<p class="sb-unplaced-empty">${esc(t.noUnplaced || 'Every scene is on the timeline.')}</p>`
+      }
+    </aside>`;
+}
+
 function renderTimeline() {
   const px = timelinePxPerSec();
   const end = Math.max(timelineEndSec(), 24);
   const width = Math.ceil(end * px);
   const aLayout = layoutARoll();
-  const aClips = aLayout.map((c) => renderFilmstripClip(c, { draggable: false, kind: 'scene' })).join('');
+  const aClips = aLayout.map((c) => renderFilmstripClip(c, { draggable: true, kind: 'scene' })).join('');
   const aJunctions = canManage && !state.recording
     ? aLayout
         .slice(0, -1)
+        .filter((c, i) => Math.abs(aLayout[i + 1].start - (c.start + c.dur)) < 1e-6)
         .map((c) => {
-          const left = (c.start + c.dur) * px;
+          const at = c.start + c.dur;
           const label = t.insertSceneBetween || 'Insert scene here';
           return `<button type="button"
             class="sb-clip-insert"
-            style="left:${left}px"
-            data-action="insert-scene-after"
-            data-id="${esc(String(c.id))}"
+            style="left:${at * px}px"
+            data-action="timeline-junction"
+            data-sec="${at}"
             aria-label="${esc(label)}"
             title="${esc(label)}">+</button>`;
         })
@@ -1355,6 +1410,10 @@ function renderTimeline() {
     : '';
   const bClips = layoutBRoll().map((c) => renderFilmstripClip(c, { draggable: true, kind: 'scene' })).join('');
   const canInsert = canManage && !state.recording;
+  const targetMark = (lane) =>
+    state.laneTarget && state.laneTarget.lane === lane
+      ? `<div class="sb-lane-target is-${esc(lane)}" style="left:${state.laneTarget.sec * px}px;width:${TARGET_MARK_SEC * px}px" aria-hidden="true"></div>`
+      : '';
 
   const ticks = [];
   for (let s = 0; s <= end; s += 6) {
@@ -1411,8 +1470,20 @@ function renderTimeline() {
       <span class="sb-playhead-line" aria-hidden="true"></span>
     </div>`;
 
+  const unplacedCount = state.scenes.filter((s) => !isPlaced(s)).length;
+  const sidebarOpen = canManage && state.unplacedOpen;
+  const toolbar = canManage
+    ? `<div class="sb-timeline-toolbar">
+        <button type="button" class="sb-btn sb-unplaced-toggle${sidebarOpen ? ' is-active' : ''}" data-action="toggle-unplaced" aria-expanded="${sidebarOpen ? 'true' : 'false'}">
+          ${esc(t.unplacedScenes || 'Not placed')}${unplacedCount ? ` <span class="sb-count">${unplacedCount}</span>` : ''}
+        </button>
+      </div>`
+    : '';
+
   return `
-    <div class="sb-timeline-block">
+    <div class="sb-timeline-block${sidebarOpen ? ' has-sidebar' : ''}">
+      <div class="sb-timeline-main">
+      ${toolbar}
       <div class="sb-timeline-wrap" id="sb-timeline-wrap">
         <div class="sb-timeline" style="--sb-sec:${px}px;--sb-lane-label:${LANE_LABEL_PX}px;width:${width + LANE_LABEL_PX}px">
           <div class="sb-ruler-row">
@@ -1426,6 +1497,7 @@ function renderTimeline() {
             </div>
             <div class="sb-lane-track is-broll${canInsert ? ' is-insertable' : ''}" style="width:${width}px" data-insert-lane="b_roll">
               ${bClips || ''}
+              ${targetMark('b_roll')}
               ${laneInsertTile('b_roll', t.bRoll || 'B-Roll')}
             </div>
           </div>
@@ -1437,6 +1509,7 @@ function renderTimeline() {
             <div class="sb-lane-track is-aroll${canInsert ? ' is-insertable' : ''}" style="width:${width}px" data-insert-lane="a_roll">
               ${aClips}
               ${aJunctions}
+              ${targetMark('a_roll')}
               ${laneInsertTile('a_roll', t.aRoll || 'A-Roll')}
             </div>
           </div>
@@ -1445,6 +1518,8 @@ function renderTimeline() {
         </div>
       </div>
       ${renderPreviewStage(headSec)}
+      </div>
+      ${renderUnplacedSidebar()}
     </div>
   `;
 }
@@ -1457,8 +1532,8 @@ function playbackIconSvg(playing) {
 }
 
 function playerEndSec() {
-  const aEnd = layoutARoll().reduce((max, c) => Math.max(max, c.start + c.dur), 0);
-  return Math.max(1, aEnd || timelineEndSec());
+  const end = programEndSec();
+  return end > 0 ? end : timelineEndSec();
 }
 
 function renderPreviewStage(sec = state.playheadSec) {
@@ -1569,6 +1644,62 @@ function renderConfirmDeleteBoard() {
       </div>
     </div>
   `;
+}
+
+function renderSortTimelineSheet() {
+  const pending = state.pendingSort;
+  if (!pending) return '';
+
+  const preview = (t.sortTimelinePreview || '%1$d scenes will be re-sorted, %2$d not placed scenes go to the end.')
+    .replace('%1$d', String(pending.placed))
+    .replace('%2$d', String(pending.unplaced));
+
+  const stepOne = `
+    <p class="sb-confirm-body">${esc(t.sortTimelineBody || 'The board order of all scenes is rewritten to match their position on the timeline (A-roll before B-roll at the same start). Board and script view change accordingly.')}</p>
+    <p class="sb-confirm-warn">${esc(preview)}</p>
+    <div class="sb-sheet-actions">
+      <button type="button" class="sb-btn" data-action="cancel-sort">${esc(t.cancel)}</button>
+      <button type="button" class="sb-btn sb-btn-primary" data-action="sort-continue">${esc(t.sortTimelineContinue || 'Continue')}</button>
+    </div>`;
+
+  const stepTwo = `
+    <p class="sb-confirm-warn">${esc(preview)}</p>
+    <div class="sb-field">
+      <label for="sb-sort-code-input">${esc(t.confirmDeleteCodeLabel)}</label>
+      <div class="sb-delete-code-row">
+        <span class="sb-delete-code" aria-hidden="true">${esc(pending.code)}</span>
+        <input
+          id="sb-sort-code-input"
+          name="sort_code"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="4"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="••••"
+        >
+      </div>
+      <p class="sb-confirm-error" id="sb-sort-code-error" hidden>${esc(t.confirmDeleteCodeMismatch)}</p>
+    </div>
+    <div class="sb-sheet-actions">
+      <button type="button" class="sb-btn" data-action="cancel-sort">${esc(t.cancel)}</button>
+      <button type="button" class="sb-btn sb-btn-primary" id="sb-confirm-sort" data-action="confirm-sort" disabled>${esc(t.sortTimelineConfirm || 'Sort now')}</button>
+    </div>`;
+
+  return `
+    <div class="sb-overlay" role="dialog" aria-modal="true" aria-labelledby="sb-sort-title">
+      <div class="sb-sheet sb-sheet-confirm" data-stop>
+        <div class="sb-sheet-top">
+          <button type="button" class="sb-sheet-close sb-icon-btn" data-action="cancel-sort" aria-label="${esc(t.close)}">✕</button>
+        </div>
+        <h2 id="sb-sort-title">${esc(t.sortTimelineTitle || 'Sort board by timeline?')}</h2>
+        <div class="sb-sheet-confirm-body">
+          ${pending.step === 2 ? stepTwo : stepOne}
+        </div>
+      </div>
+    </div>`;
 }
 
 function renderNewBoardSheet() {
@@ -1844,7 +1975,7 @@ function renderSceneSheet() {
                 </div>
               </div>
             </div>
-            <p class="sb-view-meta">${esc(roleLabel(scene.role))} · ${esc(String(scene.duration_sec || 3))}s</p>
+            <p class="sb-view-meta">${esc(roleLabel(scene.role))} · ${esc(fmtSec(scene.duration_sec || 3))}s</p>
             ${
               scene.description
                 ? `<div class="sb-field"><label>${esc(t.description)}</label><p class="sb-view-text">${esc(scene.description)}</p></div>`
@@ -1939,7 +2070,7 @@ function renderSceneSheet() {
             </div>
             <div class="sb-field sb-field-duration sb-field-text">
               <label for="sb-scene-duration">${esc(t.duration)}</label>
-              <input id="sb-scene-duration" name="duration_sec" type="number" min="1" max="600" value="${esc(scene.duration_sec || 3)}">
+              <input id="sb-scene-duration" name="duration_sec" type="number" min="${MIN_CLIP_SEC}" max="${MAX_CLIP_SEC}" step="${TIMELINE_STEP}" value="${esc(scene.duration_sec || 3)}">
             </div>
           </div>
 
@@ -1959,6 +2090,11 @@ function renderSceneSheet() {
                 ? `<button type="button" class="sb-btn sb-btn-danger" data-action="delete-scene" data-id="${scene.id}">${esc(t.delete)}</button>`
                 : ''
             }
+            ${
+              !isNew && isPlaced(scene)
+                ? `<button type="button" class="sb-btn" data-action="unplace-scene" data-id="${scene.id}">${esc(t.removeFromTimeline || 'Remove from timeline')}</button>`
+                : ''
+            }
             <button type="submit" class="sb-btn sb-btn-primary">${esc(t.save)}</button>
           </div>
         </form>
@@ -1973,7 +2109,7 @@ function renderAudioSheet() {
 
   const trackLabel =
     Number(clip.track) === 2 ? (t.laneAudio2 || '2') : (t.laneAudio || '1');
-  const meta = `${t.voiceOver || 'Voice over'} · ${trackLabel} · ${clip.duration_sec || 1}s`;
+  const meta = `${t.voiceOver || 'Voice over'} · ${trackLabel} · ${fmtSec(clip.duration_sec || 1)}s`;
 
   if (readOnly) {
     return `
@@ -2216,6 +2352,7 @@ function discardSheetState() {
   cleanupPendingCover();
   state.sheet = null;
   state.pendingDeleteBoard = null;
+  state.pendingSort = null;
   state.editingScene = null;
   state.sceneBaseline = null;
   state.editingAudio = null;
@@ -2270,6 +2407,13 @@ function bindOverlayDismiss() {
 
     if (state.pendingDeleteBoard) {
       state.pendingDeleteBoard = null;
+      state.sheet = null;
+      render();
+      return;
+    }
+
+    if (state.pendingSort) {
+      state.pendingSort = null;
       state.sheet = null;
       render();
       return;
@@ -2406,6 +2550,18 @@ function bindEvents() {
     });
   }
 
+  const sortCodeInput = root.querySelector('#sb-sort-code-input');
+  if (sortCodeInput) {
+    sortCodeInput.addEventListener('input', syncSortConfirmButton);
+    sortCodeInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const btn = document.getElementById('sb-confirm-sort');
+        if (btn && !btn.disabled) btn.click();
+      }
+    });
+  }
+
   bindSceneSwipe();
 }
 
@@ -2475,6 +2631,13 @@ async function onActionClick(e) {
     'edit-audio',
     'delete-audio',
     'lane-add',
+    'toggle-unplaced',
+    'new-unplaced-scene',
+    'timeline-junction',
+    'unplace-scene',
+    'sort-by-timeline',
+    'sort-continue',
+    'confirm-sort',
     'export-premiere',
     'export-fcp',
     'export-fcp-media',
@@ -2488,8 +2651,8 @@ async function onActionClick(e) {
     if (state.recording) return;
     const lane = el.dataset.insertLane || 'a_roll';
     const trackIndex = Number(el.dataset.audioTrack) === 2 ? 2 : 1;
-    const sec = Math.round(clampPlayhead(state.playheadSec));
-    // Explicit + on A/B: insert immediately at playhead.
+    const sec = snapSec(clampPlayhead(state.playheadSec));
+    // + on A/B: open the sidebar with an insert marker at the playhead.
     if (lane !== 'audio') {
       commitLaneInsert(lane, sec, trackIndex);
       return;
@@ -2521,6 +2684,93 @@ async function onActionClick(e) {
       label.textContent = t.tapToConfirmRecord || 'Tap again to record';
     }
     pendingLaneInsert = { lane, track: trackIndex, sec, ghost };
+    return;
+  }
+
+  if (action === 'toggle-unplaced') {
+    e.stopPropagation();
+    state.unplacedOpen = !state.unplacedOpen;
+    if (!state.unplacedOpen) state.laneTarget = null;
+    persistUnplacedOpen();
+    render();
+    return;
+  }
+
+  if (action === 'timeline-junction') {
+    e.stopPropagation();
+    e.preventDefault();
+    openLaneTarget('a_roll', Number(el.dataset.sec) || 0);
+    return;
+  }
+
+  if (action === 'new-unplaced-scene') {
+    e.stopPropagation();
+    await createSceneAtTarget();
+    return;
+  }
+
+  if (action === 'unplace-scene') {
+    e.preventDefault();
+    const id = Number(el.dataset.id || state.editingScene?.id);
+    if (!id) return;
+    try {
+      syncFormsIntoState();
+      await persistEditingScene();
+      await api.updateScene(id, { start_sec: null });
+      discardSheetState();
+      clearSheetHistoryFlag();
+      if (history.state?.storyboardsSheet) {
+        history.back();
+      }
+      await refreshBoard();
+    } catch (err) {
+      showToast(err.message || t.errorGeneric);
+    }
+    return;
+  }
+
+  if (action === 'sort-by-timeline') {
+    e.stopPropagation();
+    e.preventDefault();
+    state.boardMenuOpen = false;
+    const order = timelineSortedIds();
+    state.pendingSort = { step: 1, code: makeDeleteCode(), ...order };
+    state.sheet = 'sortTimeline';
+    render();
+    return;
+  }
+
+  if (action === 'sort-continue') {
+    if (!state.pendingSort) return;
+    state.pendingSort.step = 2;
+    render();
+    window.setTimeout(() => document.getElementById('sb-sort-code-input')?.focus(), 50);
+    return;
+  }
+
+  if (action === 'cancel-sort') {
+    state.pendingSort = null;
+    state.sheet = null;
+    render();
+    return;
+  }
+
+  if (action === 'confirm-sort') {
+    e.preventDefault();
+    const pending = state.pendingSort;
+    if (!pending) return;
+    const input = document.getElementById('sb-sort-code-input');
+    const typed = (input?.value || '').replace(/\D/g, '');
+    if (typed !== pending.code) {
+      syncSortConfirmButton();
+      return;
+    }
+    const ids = pending.ids;
+    state.pendingSort = null;
+    state.sheet = null;
+    await persistSceneOrder(ids);
+    showToast(t.timelineSorted || 'Board sorted by timeline');
+    render();
     return;
   }
 
@@ -3155,31 +3405,33 @@ async function persistEditingScene() {
     description: scene.description || '',
     script: scene.script || '',
     role: scene.role || 'a_roll',
-    duration_sec: Number(scene.duration_sec) || 3,
+    duration_sec: Math.max(MIN_CLIP_SEC, Math.min(MAX_CLIP_SEC, snapSec(Number(scene.duration_sec) || NEW_SCENE_SEC))),
   };
 
   let saved;
+  let moved = [];
   if (scene.id) {
     if (state.removePhoto && !state.pendingPhoto) {
       payload.image_id = null;
     }
     const original = state.scenes.find((s) => s.id === scene.id);
-    if (payload.role === 'b_roll') {
-      if (original && original.role !== 'b_roll') {
-        payload.start_sec = defaultBRollStart(payload.duration_sec);
-      } else {
-        const desired =
-          scene.start_sec != null
-            ? Number(scene.start_sec)
-            : Number(original?.start_sec) || 0;
-        payload.start_sec = resolveBRollStart(desired, payload.duration_sec, scene.id);
+    // Placed A/B scenes keep their position; a new role or length must not overlap neighbours.
+    if (original && isPlaced(original) && (payload.role === 'a_roll' || payload.role === 'b_roll')) {
+      const changed =
+        payload.role !== original.role ||
+        Math.abs(payload.duration_sec - sceneDur(original)) > 1e-6;
+      if (changed) {
+        const plan = planLaneInsert(payload.role, Number(original.start_sec) || 0, payload.duration_sec, scene.id);
+        payload.start_sec = plan.start;
+        moved = plan.moved;
       }
     }
     saved = await api.updateScene(scene.id, payload);
-  } else {
-    if (payload.role === 'b_roll') {
-      payload.start_sec = defaultBRollStart(payload.duration_sec);
+    if (moved.length) {
+      await saveTimelineItems(moved);
     }
+  } else {
+    // New scenes from the editor start unplaced (they show up in the timeline sidebar).
     saved = await api.createScene(state.board.id, payload);
   }
 
@@ -3333,7 +3585,13 @@ function initTimelineInteractions() {
     wrap.querySelectorAll('[data-drag]').forEach((clip) => {
       clip.addEventListener('pointerdown', onTimelineDragStart);
     });
+    wrap.querySelectorAll('[data-trim]').forEach((handle) => {
+      handle.addEventListener('pointerdown', onTimelineTrimStart);
+      // A click on a handle must not open the clip editor.
+      handle.addEventListener('click', (ev) => ev.stopPropagation());
+    });
     initLaneInsert(wrap);
+    initUnplacedSidebar();
   }
   initPlayheadScrub(wrap);
   initTimelinePinchZoom(wrap);
@@ -3458,6 +3716,16 @@ function applyTimelineZoomLive(wrap, anchor) {
     clip.querySelectorAll('.sb-frame-cell').forEach((cell) => {
       cell.style.width = `${px}px`;
     });
+    const waveHost = clip.dataset.source ? clip.querySelector('.sb-audio-wave-host') : null;
+    if (waveHost) {
+      waveHost.style.width = `${Math.max(4, Number(clip.dataset.source) * px)}px`;
+      waveHost.style.marginLeft = `${-(Number(clip.dataset.trimStart) || 0) * px}px`;
+    }
+  });
+
+  timeline.querySelectorAll('.sb-lane-target').forEach((mark) => {
+    mark.style.width = `${TARGET_MARK_SEC * px}px`;
+    if (state.laneTarget) mark.style.left = `${state.laneTarget.sec * px}px`;
   });
 
   timeline.querySelectorAll('.sb-tick[data-sec]').forEach((tick) => {
@@ -3604,9 +3872,11 @@ function syncPlaybackAudio(sec, playing) {
     const el = ensurePlaybackAudio(clip);
     if (!el) continue;
     const inRange = tNow >= clip.start && tNow < clip.start + clip.dur;
-    if (playing && inRange) {
+    // Offset inside the recording (after the front trim); past its end the clip is silent.
+    const offset = clip.trim + Math.max(0, tNow - clip.start);
+    const inSource = offset < clip.source - 0.02;
+    if (playing && inRange && inSource) {
       active.add(id);
-      const offset = Math.max(0, tNow - clip.start);
       if (el.paused) {
         try {
           el.currentTime = offset;
@@ -3645,7 +3915,7 @@ function tickPlayback(now) {
   updatePreviewFrame(next);
   syncPlaybackAudio(next, true);
 
-  if (next >= timelineEndSec() - 0.001) {
+  if (next >= playerEndSec() - 0.001) {
     stopPlayback({ keepHead: true });
     return;
   }
@@ -3655,7 +3925,7 @@ function tickPlayback(now) {
 function startPlayback() {
   if (state.recording) return;
   if (!state.scenes.length && !(state.audio || []).length) return;
-  if (state.playheadSec >= timelineEndSec() - 0.05) {
+  if (state.playheadSec >= playerEndSec() - 0.05) {
     state.playheadSec = 0;
   }
   state.playing = true;
@@ -3719,12 +3989,8 @@ function commitLaneInsert(lane, sec, trackIndex = 1) {
     startAudioRecording(sec, trackIndex);
     return;
   }
-  if (lane === 'b_roll') {
-    insertBRollAt(sec);
-    return;
-  }
-  if (lane === 'a_roll') {
-    insertARollAt(sec);
+  if (lane === 'b_roll' || lane === 'a_roll') {
+    openLaneTarget(lane, sec);
   }
 }
 
@@ -3775,7 +4041,7 @@ function initLaneInsert(wrap) {
   const secFromClientX = (trackEl, clientX) => {
     const rect = trackEl.getBoundingClientRect();
     const x = Math.min(Math.max(0, clientX - rect.left), Math.max(0, rect.width - 1));
-    return Math.max(0, Math.round(x / px));
+    return Math.max(0, snapSec(x / px));
   };
 
   hideAllGhosts();
@@ -3835,8 +4101,8 @@ function initLaneInsert(wrap) {
 
       const sec = secFromClientX(trackEl, e.clientX);
 
-      // Touch devices: first tap only reveals the + marker.
-      if (coarse) {
+      // Touch devices: first tap only reveals the + marker (audio recording only).
+      if (coarse && lane === 'audio') {
         pendingLaneInsert = { lane, track: trackIndex, sec, ghost };
         showGhost(ghost, sec, { pending: true, lane });
         return;
@@ -3849,22 +4115,19 @@ function initLaneInsert(wrap) {
 }
 
 /**
- * Insert a new A-roll scene after another scene (or at start when afterId is null).
- * Subsequent A-roll packing shifts via sort order; B-roll + audio starting at/after
- * the insert time are rippled forward by the new duration.
+ * Create a new scene after another one in board order (not placed on the timeline).
  * @param {number|null} afterId
  * @param {{ durationSec?: number }} [opts]
  */
-async function insertSceneAfter(afterId, { durationSec = 3 } = {}) {
+async function insertSceneAfter(afterId, { durationSec = NEW_SCENE_SEC } = {}) {
   if (!state.board?.id) return;
-  const duration = Math.max(1, Number(durationSec) || 3);
+  const duration = Math.max(MIN_CLIP_SEC, snapSec(durationSec));
   const scenes = state.scenes || [];
   let insertAt = 0;
   if (afterId != null && afterId !== '') {
     const idx = scenes.findIndex((s) => Number(s.id) === Number(afterId));
     insertAt = idx >= 0 ? idx + 1 : scenes.length;
   }
-  const atSec = aRollTimeAtSortIndex(insertAt);
 
   try {
     showToast(t.saving || '…');
@@ -3879,74 +4142,461 @@ async function insertSceneAfter(afterId, { durationSec = 3 } = {}) {
     const ids = scenes.map((s) => Number(s.id)).filter((id) => id !== Number(created.id));
     ids.splice(insertAt, 0, Number(created.id));
     state.scenes = await api.reorderScenes(state.board.id, ids);
-    await rippleTimelineFrom(atSec, duration);
 
     const scene = state.scenes.find((s) => Number(s.id) === Number(created.id)) || created;
-    cleanupPendingPhoto();
-    state.editingScene = { ...scene };
-    state.sceneBaseline = sceneSnapshot(state.editingScene);
-    state.pendingPhoto = null;
-    state.removePhoto = false;
-    openSheet('editScene');
-    render();
+    openSceneEditor(scene);
   } catch (err) {
     showToast(err.message || t.errorGeneric);
     await refreshBoard();
   }
 }
 
-/**
- * Insert a new A-roll scene at the snapped timeline second (sort order).
- * @param {number} sec
- */
-async function insertARollAt(sec) {
-  if (!state.board?.id) return;
-  const at = Math.max(0, Math.round(Number(sec) || 0));
-  const aLayout = layoutARoll();
-  let afterId = null;
-  for (let i = 0; i < aLayout.length; i += 1) {
-    const c = aLayout[i];
-    if (at < c.start + c.dur) {
-      // First half of clip → insert before it; second half → after it.
-      afterId = at <= c.start + c.dur / 2 ? (aLayout[i - 1]?.id ?? null) : c.id;
-      break;
-    }
-    afterId = c.id;
-  }
-  await insertSceneAfter(afterId);
+function openSceneEditor(scene) {
+  cleanupPendingPhoto();
+  state.editingScene = { ...scene };
+  state.sceneBaseline = sceneSnapshot(state.editingScene);
+  state.pendingPhoto = null;
+  state.removePhoto = false;
+  openSheet('editScene');
 }
 
-/**
- * Insert a new B-roll scene at start_sec.
- * @param {number} sec
- */
-async function insertBRollAt(sec) {
-  if (!state.board?.id) return;
-  const desired = Math.max(0, Math.round(Number(sec) || 0));
-  const durationSec = 3;
-  const startSec = resolveBRollStart(desired, durationSec, null);
+/** Set the insert marker in an A/B lane and open the sidebar to pick a scene. */
+function openLaneTarget(lane, sec) {
+  state.laneTarget = { lane: lane === 'b_roll' ? 'b_roll' : 'a_roll', sec: Math.max(0, snapSec(sec)) };
+  state.unplacedOpen = true;
+  persistUnplacedOpen();
+  render();
+}
 
+/** "New scene here": create at the insert marker (placed) or unplaced without a marker. */
+async function createSceneAtTarget() {
+  if (!state.board?.id) return;
+  const target = state.laneTarget;
   try {
     showToast(t.saving || '…');
-    const created = await api.createScene(state.board.id, {
+    const payload = {
       title: '',
-      role: 'b_roll',
-      duration_sec: durationSec,
-      start_sec: startSec,
+      role: target ? target.lane : 'a_roll',
+      duration_sec: NEW_SCENE_SEC,
       description: '',
       script: '',
-    });
-    state.scenes = [...(state.scenes || []), created];
-    state.editingScene = { ...created };
-    state.sceneBaseline = sceneSnapshot(state.editingScene);
-    state.pendingPhoto = null;
-    state.removePhoto = false;
-    openSheet('editScene');
+    };
+    let moved = [];
+    if (target) {
+      const plan = planLaneInsert(target.lane, target.sec, NEW_SCENE_SEC, null);
+      payload.start_sec = plan.start;
+      moved = plan.moved;
+    }
+    const created = await api.createScene(state.board.id, payload);
+    if (moved.length) {
+      await saveTimelineItems(moved);
+    } else {
+      state.scenes = [...(state.scenes || []), created];
+    }
+    state.laneTarget = null;
+    const scene = state.scenes.find((s) => Number(s.id) === Number(created.id)) || created;
+    openSceneEditor(scene);
+  } catch (err) {
+    showToast(err.message || t.errorGeneric);
+    await refreshBoard();
+  }
+}
+
+/** Put an unplaced scene on a lane at `sec`, pushing clips to the right out of the way. */
+async function placeSceneOnLane(id, lane, sec) {
+  const scene = state.scenes.find((s) => Number(s.id) === Number(id));
+  if (!scene || !state.board?.id) return;
+  const role = lane === 'b_roll' ? 'b_roll' : 'a_roll';
+  const plan = planLaneInsert(role, sec, sceneDur(scene), id);
+  try {
+    showToast(t.saving || '…');
+    await saveTimelineItems([{ id: Number(id), start_sec: plan.start, role }, ...plan.moved]);
+    state.laneTarget = null;
     render();
   } catch (err) {
     showToast(err.message || t.errorGeneric);
     await refreshBoard();
   }
+}
+
+/** Click on a sidebar card: use the insert marker, else the playhead in the scene's own lane. */
+async function placeUnplacedScene(id) {
+  const scene = state.scenes.find((s) => Number(s.id) === Number(id));
+  if (!scene) return;
+  const target = state.laneTarget;
+  const lane = target ? target.lane : scene.role === 'b_roll' ? 'b_roll' : 'a_roll';
+  const sec = target ? target.sec : snapSec(clampPlayhead(state.playheadSec));
+  await placeSceneOnLane(id, lane, sec);
+}
+
+async function unplaceScene(id) {
+  try {
+    const updated = await api.updateScene(id, { start_sec: null });
+    state.scenes = state.scenes.map((s) => (Number(s.id) === Number(id) ? { ...s, ...updated } : s));
+    render();
+  } catch (err) {
+    showToast(err.message || t.errorGeneric);
+    await refreshBoard();
+  }
+}
+
+/** Board order that matches the timeline: placed scenes by start (A before B), then unplaced. */
+function timelineSortedIds() {
+  const rank = (s) => (s.role === 'a_roll' ? 0 : s.role === 'b_roll' ? 1 : 2);
+  const placed = state.scenes
+    .map((scene, index) => ({ scene, index }))
+    .filter(({ scene }) => isPlaced(scene))
+    .sort(
+      (a, b) =>
+        Number(a.scene.start_sec) - Number(b.scene.start_sec) ||
+        rank(a.scene) - rank(b.scene) ||
+        a.index - b.index
+    );
+  const rest = state.scenes.filter((scene) => !isPlaced(scene));
+  return {
+    ids: [...placed.map(({ scene }) => Number(scene.id)), ...rest.map((scene) => Number(scene.id))],
+    placed: placed.length,
+    unplaced: rest.length,
+  };
+}
+
+function syncSortConfirmButton() {
+  const pending = state.pendingSort;
+  const input = document.getElementById('sb-sort-code-input');
+  const btn = document.getElementById('sb-confirm-sort');
+  const err = document.getElementById('sb-sort-code-error');
+  if (!pending || !input || !btn) return;
+
+  const typed = (input.value || '').replace(/\D/g, '').slice(0, 4);
+  if (input.value !== typed) input.value = typed;
+
+  const matches = typed.length === 4 && typed === pending.code;
+  btn.disabled = !matches;
+  if (err) err.hidden = typed.length < 4 || matches;
+}
+
+/** Sidebar cards: tap = place, drag (long-press on touch) = drop on a lane. */
+function initUnplacedSidebar() {
+  const side = document.getElementById('sb-unplaced');
+  if (!side) return;
+  side.querySelectorAll('[data-unplaced-id]').forEach((card) => {
+    card.addEventListener('pointerdown', onUnplacedPointerDown);
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        placeUnplacedScene(Number(card.dataset.unplacedId));
+      }
+    });
+  });
+}
+
+function onUnplacedPointerDown(e) {
+  if (!canManage || timelinePinching || (e.button != null && e.button !== 0)) return;
+  const card = e.currentTarget;
+  const id = Number(card.dataset.unplacedId);
+  const scene = state.scenes.find((s) => Number(s.id) === id);
+  if (!scene) return;
+
+  abortTimelineDrag();
+
+  const touch = e.pointerType === 'touch';
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const dur = sceneDur(scene);
+  const ghostRole = scene.role === 'b_roll' ? 'b_roll' : 'a_roll';
+  let lastX = startX;
+  let lastY = startY;
+  let dragging = false;
+  let ended = false;
+  let ghost = null;
+  let holdTimer = null;
+
+  const wrapEl = () => document.getElementById('sb-timeline-wrap');
+
+  const laneAt = (x, y) => {
+    const w = wrapEl();
+    if (!w) return null;
+    const wr = w.getBoundingClientRect();
+    if (x < wr.left || x > wr.right) return null;
+    for (const lane of ['b_roll', 'a_roll']) {
+      const trackEl = w.querySelector(`.sb-lane-track[data-insert-lane="${lane}"]`);
+      if (!trackEl) continue;
+      const r = trackEl.getBoundingClientRect();
+      if (y >= r.top && y <= r.bottom) return { lane, trackEl, rect: r };
+    }
+    return null;
+  };
+
+  const highlight = (lane) => {
+    document.querySelectorAll('.sb-lane-track.is-drop-target').forEach((el) => {
+      if (el.dataset.insertLane !== lane) el.classList.remove('is-drop-target');
+    });
+    if (lane) {
+      document
+        .querySelector(`.sb-lane-track[data-insert-lane="${lane}"]`)
+        ?.classList.add('is-drop-target');
+    }
+  };
+
+  const moveGhost = () => {
+    if (!ghost) return;
+    const w = parseFloat(ghost.style.width) || 0;
+    ghost.style.left = `${lastX - w / 2}px`;
+    ghost.style.top = `${lastY - 24}px`;
+  };
+
+  const beginDrag = () => {
+    if (dragging || ended) return;
+    dragging = true;
+    card.classList.add('is-dragging');
+    ghost = document.createElement('div');
+    ghost.className = `sb-drag-ghost role-${ghostRole}`;
+    ghost.style.width = `${Math.max(12, dur * timelinePxPerSec())}px`;
+    ghost.textContent = scene.title || '';
+    document.body.appendChild(ghost);
+    moveGhost();
+  };
+
+  const blockScroll = (ev) => {
+    if (dragging && ev.cancelable) ev.preventDefault();
+  };
+
+  const cleanup = () => {
+    ended = true;
+    clearTimeout(holdTimer);
+    ghost?.remove();
+    card.classList.remove('is-dragging');
+    highlight(null);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    window.removeEventListener('touchmove', blockScroll);
+    if (activeTimelineDrag?.id === id) activeTimelineDrag = null;
+  };
+
+  const onMove = (ev) => {
+    if (ended) return;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    const dist = Math.hypot(lastX - startX, lastY - startY);
+    if (!dragging) {
+      if (touch) {
+        // Moving before the long-press fires means the user is scrolling the list.
+        if (dist > 10) cleanup();
+      } else if (dist > 5) {
+        beginDrag();
+      }
+      return;
+    }
+    moveGhost();
+    const hit = laneAt(lastX, lastY);
+    highlight(hit ? hit.lane : null);
+
+    // Nudge the timeline while dragging near its edges.
+    const w = wrapEl();
+    if (w) {
+      const wr = w.getBoundingClientRect();
+      if (lastX > wr.right - 40) w.scrollLeft += 14;
+      else if (lastX < wr.left + 40 + laneLabelPx()) w.scrollLeft -= 14;
+    }
+  };
+
+  const onUp = async (ev) => {
+    if (ended) return;
+    const wasDragging = dragging;
+    cleanup();
+    if (ev.type !== 'pointerup') return;
+    if (!wasDragging) {
+      await placeUnplacedScene(id);
+      return;
+    }
+    const hit = laneAt(ev.clientX, ev.clientY);
+    if (!hit) return;
+    const px = timelinePxPerSec();
+    const left = ev.clientX - (dur * px) / 2 - hit.rect.left;
+    await placeSceneOnLane(id, hit.lane, snapSec(left / px));
+  };
+
+  activeTimelineDrag = { id, abort: cleanup };
+  if (touch) {
+    holdTimer = setTimeout(() => {
+      beginDrag();
+    }, 260);
+  }
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+  window.addEventListener('touchmove', blockScroll, { passive: false });
+}
+
+/** Neighbour limits and recording limits for a clip handle drag. */
+function trimOrigin(kind, id) {
+  let clip;
+  let neighbours;
+  if (kind === 'audio') {
+    clip = layoutAudio().find((c) => Number(c.id) === Number(id));
+    if (!clip) return null;
+    neighbours = layoutAudio(clip.track).filter((c) => Number(c.id) !== Number(id));
+  } else {
+    const scene = state.scenes.find((s) => Number(s.id) === Number(id));
+    if (!scene || !isPlaced(scene)) return null;
+    const lane = scene.role === 'b_roll' ? 'b_roll' : 'a_roll';
+    clip = layoutLane(lane).find((c) => Number(c.id) === Number(id));
+    if (!clip) return null;
+    neighbours = layoutLane(lane).filter((c) => Number(c.id) !== Number(id));
+  }
+
+  const end = clip.start + clip.dur;
+  let prevEnd = 0;
+  let nextStart = Infinity;
+  for (const n of neighbours) {
+    const nEnd = n.start + n.dur;
+    if (nEnd <= clip.start + 1e-6) prevEnd = Math.max(prevEnd, nEnd);
+    else if (n.start >= end - 1e-6) nextStart = Math.min(nextStart, n.start);
+  }
+
+  const trim = kind === 'audio' ? clip.trim : 0;
+  let minStart = Math.max(prevEnd, end - MAX_CLIP_SEC);
+  // Audio cannot be pulled out further to the left than the start of the recording.
+  if (kind === 'audio') minStart = Math.max(minStart, clip.start - trim);
+  const maxEnd = Math.min(nextStart, clip.start + MAX_CLIP_SEC);
+  return { kind, id: Number(id), start: clip.start, dur: clip.dur, end, trim, minStart, maxEnd };
+}
+
+/**
+ * Drag the left/right edge of a clip to change its length in 0.2 s steps.
+ * Handles stop at the neighbouring clip and never push anything.
+ */
+function onTimelineTrimStart(e) {
+  if (!canManage || timelinePinching || (e.button != null && e.button !== 0)) return;
+  e.stopPropagation();
+  e.preventDefault();
+
+  const handle = e.currentTarget;
+  const side = handle.dataset.trim === 'end' ? 'end' : 'start';
+  const clipEl = handle.closest('.sb-film-clip');
+  if (!clipEl) return;
+  const kind = clipEl.dataset.drag;
+  const id = Number(clipEl.dataset.id);
+  if (!kind || !id) return;
+
+  const origin = trimOrigin(kind, id);
+  if (!origin) return;
+
+  abortTimelineDrag();
+
+  const px = timelinePxPerSec();
+  const startX = e.clientX;
+  const waveHost = kind === 'audio' ? clipEl.querySelector('.sb-audio-wave-host') : null;
+  let current = { start: origin.start, dur: origin.dur, trim: origin.trim };
+  let aborted = false;
+  handle.setPointerCapture?.(e.pointerId);
+  clipEl.classList.add('is-trimming');
+
+  const tip = document.createElement('div');
+  tip.className = 'sb-trim-tip';
+  document.body.appendChild(tip);
+
+  const compute = (dx) => {
+    const delta = snapSec(dx / px);
+    if (side === 'start') {
+      const start = snapSec(
+        Math.min(Math.max(origin.start + delta, origin.minStart), origin.end - MIN_CLIP_SEC)
+      );
+      return { start, dur: snapSec(origin.end - start), trim: snapSec(origin.trim + (start - origin.start)) };
+    }
+    const endSec = snapSec(
+      Math.max(Math.min(origin.end + delta, origin.maxEnd), origin.start + MIN_CLIP_SEC)
+    );
+    return { start: origin.start, dur: snapSec(endSec - origin.start), trim: origin.trim };
+  };
+
+  const apply = (v) => {
+    current = v;
+    clipEl.style.left = `${v.start * px}px`;
+    clipEl.style.width = `${Math.max(4, v.dur * px - 1)}px`;
+    clipEl.dataset.start = String(v.start);
+    clipEl.dataset.dur = String(v.dur);
+    if (waveHost) {
+      clipEl.dataset.trimStart = String(v.trim);
+      waveHost.style.marginLeft = `${-v.trim * px}px`;
+    }
+    tip.textContent = `${fmtSec(v.dur)}s`;
+  };
+
+  const placeTip = (x, y) => {
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  };
+
+  const cleanup = () => {
+    handle.releasePointerCapture?.(e.pointerId);
+    clipEl.classList.remove('is-trimming');
+    tip.remove();
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    if (activeTimelineDrag?.id === id) activeTimelineDrag = null;
+  };
+
+  const abort = () => {
+    if (aborted) return;
+    aborted = true;
+    apply({ start: origin.start, dur: origin.dur, trim: origin.trim });
+    cleanup();
+  };
+
+  activeTimelineDrag = { id, abort };
+  apply(current);
+  placeTip(e.clientX, e.clientY);
+
+  const onMove = (ev) => {
+    if (aborted || timelinePinching) {
+      abort();
+      return;
+    }
+    apply(compute(ev.clientX - startX));
+    placeTip(ev.clientX, ev.clientY);
+  };
+
+  const onUp = async (ev) => {
+    if (aborted || timelinePinching) {
+      abort();
+      return;
+    }
+    cleanup();
+    const next = ev.type === 'pointercancel' ? { start: origin.start, dur: origin.dur, trim: origin.trim } : current;
+    const unchanged =
+      Math.abs(next.start - origin.start) < 1e-6 &&
+      Math.abs(next.dur - origin.dur) < 1e-6 &&
+      Math.abs(next.trim - origin.trim) < 1e-6;
+    if (unchanged) {
+      apply({ start: origin.start, dur: origin.dur, trim: origin.trim });
+      return;
+    }
+
+    try {
+      if (kind === 'audio') {
+        const updated = await api.updateAudio(id, {
+          start_sec: next.start,
+          duration_sec: next.dur,
+          trim_start_sec: next.trim,
+        });
+        state.audio = state.audio.map((a) => (Number(a.id) === id ? { ...a, ...updated } : a));
+      } else {
+        const updated = await api.updateScene(id, { start_sec: next.start, duration_sec: next.dur });
+        state.scenes = state.scenes.map((sc) => (Number(sc.id) === id ? { ...sc, ...updated } : sc));
+      }
+      render();
+    } catch (err) {
+      showToast(err.message || t.errorGeneric);
+      await refreshBoard();
+    }
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
 }
 
 function audioTrackAtPoint(clientY) {
@@ -3970,6 +4620,14 @@ function audioTrackAtPoint(clientY) {
     }
   }
   return best;
+}
+
+/** True when the pointer is over the open "not placed" sidebar. */
+function overSidebar(ev) {
+  const side = document.getElementById('sb-unplaced');
+  if (!side) return false;
+  const r = side.getBoundingClientRect();
+  return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
 }
 
 function onTimelineDragStart(e) {
@@ -4004,6 +4662,7 @@ function onTimelineDragStart(e) {
     document.querySelectorAll('[data-audio-track].is-drop-target').forEach((el) => {
       el.classList.remove('is-drop-target');
     });
+    document.getElementById('sb-unplaced')?.classList.remove('is-drop-target');
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onUp);
@@ -4036,8 +4695,13 @@ function onTimelineDragStart(e) {
     const dy = ev.clientY - startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
     const nextLeft = Math.max(0, originLeft + dx);
-    const snapped = Math.round(nextLeft / px) * px;
+    const snapped = snapSec(nextLeft / px) * px;
     clip.style.left = `${snapped}px`;
+
+    if (kind === 'scene') {
+      // Dropping on the open sidebar takes the scene off the timeline.
+      document.getElementById('sb-unplaced')?.classList.toggle('is-drop-target', overSidebar(ev));
+    }
 
     if (kind === 'audio') {
       const nextTrack = audioTrackAtPoint(ev.clientY) || originTrack;
@@ -4069,7 +4733,7 @@ function onTimelineDragStart(e) {
 
     if (!moved) return;
     clip.dataset.didDrag = '1';
-    let startSec = Math.max(0, Math.round((parseFloat(clip.style.left) || 0) / px));
+    const startSec = Math.max(0, snapSec((parseFloat(clip.style.left) || 0) / px));
     const dropTrack =
       kind === 'audio'
         ? audioTrackAtPoint(ev.clientY) || hoverTrack || originTrack
@@ -4078,12 +4742,19 @@ function onTimelineDragStart(e) {
     try {
       if (kind === 'scene') {
         const scene = state.scenes.find((s) => Number(s.id) === id);
-        const dur = Math.max(1, Number(scene?.duration_sec) || 3);
-        if (scene?.role === 'b_roll') {
-          startSec = resolveBRollStart(startSec, dur, id);
+        if (scene && overSidebar(ev)) {
+          await unplaceScene(id);
+          return;
         }
-        const updated = await api.updateScene(id, { start_sec: startSec });
-        state.scenes = state.scenes.map((s) => (s.id === id ? { ...s, ...updated } : s));
+        if (scene) {
+          const lane = scene.role === 'b_roll' ? 'b_roll' : 'a_roll';
+          const plan = planLaneInsert(lane, startSec, sceneDur(scene), id);
+          const unchanged =
+            Math.abs(plan.start - snapSec(scene.start_sec)) < 1e-6 && !plan.moved.length;
+          if (!unchanged) {
+            await saveTimelineItems([{ id, start_sec: plan.start }, ...plan.moved]);
+          }
+        }
       } else if (kind === 'audio') {
         const payload = { start_sec: startSec };
         if (dropTrack && dropTrack !== originTrack) {
@@ -4269,7 +4940,7 @@ async function startAudioRecording(insertSec = 0, track = 1) {
       const elapsedMs = Math.max(500, Date.now() - state.recordStartedAt);
       const durationSec = Math.min(
         AUDIO_MAX_SEC,
-        Math.max(1, Math.round(elapsedMs / 1000))
+        Math.max(MIN_CLIP_SEC, snapSec(elapsedMs / 1000))
       );
       const insertAt = state.recordInsertSec;
       const insertTrack = state.recordInsertTrack === 2 ? 2 : 1;
@@ -4439,6 +5110,46 @@ window.addEventListener('beforeunload', (e) => {
     e.returnValue = '';
   }
 });
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || state.sheet || !state.laneTarget) return;
+  state.laneTarget = null;
+  render();
+});
+
+/** Space = play/pause in the timeline view, regardless of focus (except text fields). */
+function isSpacePlaybackKey(e) {
+  if (e.code !== 'Space' && e.key !== ' ') return false;
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (state.view !== 'board' || state.mode !== 'timeline' || state.selectMode) return false;
+  if (state.sheet || state.pendingSort) return false;
+  const target = e.target;
+  if (target instanceof Element) {
+    if (target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return false;
+    if (target.closest('[data-unplaced-id]')) return false;
+  }
+  return true;
+}
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (!isSpacePlaybackKey(e)) return;
+    // Stop the focused button from also firing a click (and the page from scrolling).
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    togglePlayback();
+  },
+  true
+);
+window.addEventListener(
+  'keyup',
+  (e) => {
+    if (!isSpacePlaybackKey(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true
+);
 let timelineResizeTimer = null;
 window.addEventListener('resize', () => {
   if (state.view !== 'board' || state.mode !== 'timeline') return;

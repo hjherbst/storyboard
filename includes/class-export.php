@@ -88,25 +88,39 @@ final class Storyboards_Export {
 		$width  = '9:16' === $aspect ? 1080 : 1920;
 		$height = '9:16' === $aspect ? 1920 : 1080;
 
-		$v1     = array();
-		$cursor = 0;
-		$idx    = 0;
-
+		// Placed scenes only (start_sec null = not on the timeline).
+		$placed = array();
 		foreach ( $scenes as $scene ) {
-			$role = (string) ( $scene['role'] ?? 'a_roll' );
-			if ( 'a_roll' !== $role ) {
+			if ( ! isset( $scene['start_sec'] ) || null === $scene['start_sec'] ) {
+				continue;
+			}
+			$placed[] = $scene;
+		}
+		usort(
+			$placed,
+			static fn( array $a, array $b ): int => ( (float) $a['start_sec'] <=> (float) $b['start_sec'] )
+				?: ( (int) ( $a['sort_order'] ?? 0 ) <=> (int) ( $b['sort_order'] ?? 0 ) )
+		);
+
+		$v1  = array();
+		$idx = 0;
+		$end = 0;
+
+		foreach ( $placed as $scene ) {
+			if ( 'a_roll' !== (string) ( $scene['role'] ?? 'a_roll' ) ) {
 				continue;
 			}
 			++$idx;
-			$dur = self::duration_frames( (int) ( $scene['duration_sec'] ?? 3 ) );
-			$v1[] = array(
+			$start = self::start_frames( (float) $scene['start_sec'] );
+			$dur   = self::duration_frames( (float) ( $scene['duration_sec'] ?? 3 ) );
+			$v1[]  = array(
 				'id'            => 'a-' . (int) ( $scene['id'] ?? $idx ),
 				'name'          => self::clip_name( $scene, $idx ),
-				'start'         => $cursor,
+				'start'         => $start,
 				'duration'      => $dur,
 				'attachment_id' => ! empty( $scene['image_id'] ) ? (int) $scene['image_id'] : 0,
 			);
-			$cursor += $dur;
+			$end = max( $end, $start + $dur );
 		}
 
 		if ( ! $v1 ) {
@@ -117,32 +131,44 @@ final class Storyboards_Export {
 			);
 		}
 
-		$duration_frames = $cursor;
-		$v2              = array();
-		$b_idx           = 0;
-		foreach ( $scenes as $scene ) {
+		$v2    = array();
+		$b_idx = 0;
+		foreach ( $placed as $scene ) {
 			if ( 'b_roll' !== (string) ( $scene['role'] ?? '' ) ) {
 				continue;
 			}
 			++$b_idx;
-			$v2[] = array(
+			$start = self::start_frames( (float) $scene['start_sec'] );
+			$dur   = self::duration_frames( (float) ( $scene['duration_sec'] ?? 3 ) );
+			$v2[]  = array(
 				'id'            => 'b-' . (int) ( $scene['id'] ?? $b_idx ),
 				'name'          => self::clip_name( $scene, $b_idx ),
-				'start'         => self::start_frames( (int) ( $scene['start_sec'] ?? 0 ) ),
-				'duration'      => self::duration_frames( (int) ( $scene['duration_sec'] ?? 3 ) ),
+				'start'         => $start,
+				'duration'      => $dur,
 				'attachment_id' => ! empty( $scene['image_id'] ) ? (int) $scene['image_id'] : 0,
 			);
+			$end = max( $end, $start + $dur );
 		}
 
 		$a1 = array();
 		$a2 = array();
 		foreach ( $audio as $clip ) {
-			$track = (int) ( $clip['track'] ?? 1 ) === 2 ? 2 : 1;
-			$item  = array(
+			$track  = (int) ( $clip['track'] ?? 1 ) === 2 ? 2 : 1;
+			$start  = self::start_frames( (float) ( $clip['start_sec'] ?? 0 ) );
+			$dur    = self::duration_frames( (float) ( $clip['duration_sec'] ?? 1 ) );
+			$trim   = self::start_frames( (float) ( $clip['trim_start_sec'] ?? 0 ) );
+			$source = self::duration_frames( (float) ( ( $clip['source_duration_sec'] ?? 0 ) > 0 ? $clip['source_duration_sec'] : ( $clip['duration_sec'] ?? 1 ) ) );
+			$trim   = min( $trim, max( 0, $source - 1 ) );
+			$end    = max( $end, $start + $dur );
+			// Media files cannot be longer than the recording: the silent tail stays empty.
+			$play = max( 1, min( $dur, $source - $trim ) );
+			$item = array(
 				'id'            => 'aud-' . (int) ( $clip['id'] ?? 0 ),
 				'name'          => self::audio_name( $clip ),
-				'start'         => self::start_frames( (int) ( $clip['start_sec'] ?? 0 ) ),
-				'duration'      => self::duration_frames( (int) ( $clip['duration_sec'] ?? 1 ) ),
+				'start'         => $start,
+				'duration'      => $play,
+				'trim'          => $trim,
+				'source'        => $source,
 				'attachment_id' => ! empty( $clip['attachment_id'] ) ? (int) $clip['attachment_id'] : 0,
 			);
 			if ( 2 === $track ) {
@@ -151,6 +177,8 @@ final class Storyboards_Export {
 				$a1[] = $item;
 			}
 		}
+
+		$duration_frames = $end;
 
 		return array(
 			'name'             => (string) ( $board['title'] ?? 'Storyboard' ),
@@ -327,7 +355,7 @@ final class Storyboards_Export {
 						$dom,
 						$aid,
 						(string) $clip['name'],
-						(int) $clip['duration'],
+						(int) ( $clip['source'] ?? $clip['duration'] ),
 						$src
 					)
 				);
@@ -363,45 +391,77 @@ final class Storyboards_Export {
 		$a2 = (array) $timeline['a2'];
 
 		// Primary storyline = A-roll; fall back to B-roll if no A-roll.
-		$primary    = count( $v1 ) > 0 ? $v1 : $v2;
-		$secondary  = count( $v1 ) > 0 ? $v2 : array();
-		$attached_b = array();
-		$attached_a = array();
+		$primary   = count( $v1 ) > 0 ? $v1 : $v2;
+		$secondary = count( $v1 ) > 0 ? $v2 : array();
+		$total     = (int) $timeline['duration_frames'];
 
-		foreach ( $primary as $index => $clip ) {
-			$cid  = (string) $clip['id'];
-			$node = self::fcpxml_video_clip(
+		// Spine segments: clips with explicit gaps in between (A-roll may be placed freely).
+		$segments = array();
+		$cursor   = 0;
+		foreach ( $primary as $clip ) {
+			$c_start = (int) $clip['start'];
+			if ( $c_start > $cursor ) {
+				$segments[] = array(
+					'clip'     => null,
+					'start'    => $cursor,
+					'duration' => $c_start - $cursor,
+				);
+			}
+			$segments[] = array(
+				'clip'     => $clip,
+				'start'    => $c_start,
+				'duration' => (int) $clip['duration'],
+			);
+			$cursor = max( $cursor, $c_start + (int) $clip['duration'] );
+		}
+		if ( $total > $cursor ) {
+			$segments[] = array(
+				'clip'     => null,
+				'start'    => $cursor,
+				'duration' => $total - $cursor,
+			);
+		}
+
+		$nodes = array();
+		foreach ( $segments as $k => $seg ) {
+			if ( null === $seg['clip'] ) {
+				$gap = $dom->createElement( 'gap' );
+				$gap->setAttribute( 'name', 'Gap' );
+				$gap->setAttribute( 'offset', self::fcpxml_time( (int) $seg['start'] ) );
+				$gap->setAttribute( 'duration', self::fcpxml_time( (int) $seg['duration'] ) );
+				$nodes[ $k ] = $gap;
+				continue;
+			}
+			$nodes[ $k ] = self::fcpxml_video_clip(
 				$dom,
-				$asset_map[ $cid ],
-				(string) $clip['name'],
-				(int) $clip['start'],
-				(int) $clip['duration'],
+				$asset_map[ (string) $seg['clip']['id'] ],
+				(string) $seg['clip']['name'],
+				(int) $seg['start'],
+				(int) $seg['duration'],
 				null
 			);
+		}
 
-			$a_start = (int) $clip['start'];
-			$a_end   = $a_start + (int) $clip['duration'];
-			$is_last = ( $index === count( $primary ) - 1 );
+		// Connected clips attach to the spine segment they start in.
+		$segment_for = static function ( int $start ) use ( $segments ): int {
+			$found = 0;
+			foreach ( $segments as $k => $seg ) {
+				if ( (int) $seg['start'] <= $start ) {
+					$found = (int) $k;
+				}
+			}
+			return $found;
+		};
 
+		if ( $segments ) {
 			foreach ( $secondary as $b ) {
-				$bid = (string) $b['id'];
-				if ( isset( $attached_b[ $bid ] ) ) {
-					continue;
-				}
-				$b_start = (int) $b['start'];
-				$belongs = ( $b_start >= $a_start && $b_start < $a_end )
-					|| ( $is_last && $b_start >= $a_end )
-					|| ( 0 === $index && $b_start < $a_start );
-				if ( ! $belongs ) {
-					continue;
-				}
-				$attached_b[ $bid ] = true;
-				$node->appendChild(
+				$k = $segment_for( (int) $b['start'] );
+				$nodes[ $k ]->appendChild(
 					self::fcpxml_video_clip(
 						$dom,
-						$asset_map[ $bid ],
+						$asset_map[ (string) $b['id'] ],
 						(string) $b['name'],
-						max( 0, $b_start - $a_start ),
+						max( 0, (int) $b['start'] - (int) $segments[ $k ]['start'] ),
 						(int) $b['duration'],
 						1
 					)
@@ -410,55 +470,24 @@ final class Storyboards_Export {
 
 			foreach ( array( 1 => $a1, 2 => $a2 ) as $lane_n => $aud_clips ) {
 				foreach ( $aud_clips as $aud ) {
-					$aid_key = (string) $aud['id'];
-					if ( isset( $attached_a[ $aid_key ] ) ) {
-						continue;
-					}
-					$s = (int) $aud['start'];
-					$belongs = ( $s >= $a_start && $s < $a_end )
-						|| ( $is_last && $s >= $a_end )
-						|| ( 0 === $index && $s < $a_start );
-					if ( ! $belongs ) {
-						continue;
-					}
-					$attached_a[ $aid_key ] = true;
-					$node->appendChild(
-						self::fcpxml_audio_clip(
-							$dom,
-							$asset_map[ $aid_key ],
-							(string) $aud['name'],
-							max( 0, $s - $a_start ),
-							(int) $aud['duration'],
-							1 === (int) $lane_n ? -1 : -2
-						)
-					);
-				}
-			}
-
-			$spine->appendChild( $node );
-		}
-
-		// Audio-only board: gap on spine, audio as connected clips.
-		if ( 0 === count( $primary ) && ( count( $a1 ) > 0 || count( $a2 ) > 0 ) ) {
-			$gap = $dom->createElement( 'gap' );
-			$gap->setAttribute( 'name', 'Gap' );
-			$gap->setAttribute( 'offset', '0s' );
-			$gap->setAttribute( 'duration', self::fcpxml_time( (int) $timeline['duration_frames'] ) );
-			foreach ( array( 1 => $a1, 2 => $a2 ) as $lane_n => $aud_clips ) {
-				foreach ( $aud_clips as $aud ) {
-					$gap->appendChild(
+					$k = $segment_for( (int) $aud['start'] );
+					$nodes[ $k ]->appendChild(
 						self::fcpxml_audio_clip(
 							$dom,
 							$asset_map[ (string) $aud['id'] ],
 							(string) $aud['name'],
-							(int) $aud['start'],
+							max( 0, (int) $aud['start'] - (int) $segments[ $k ]['start'] ),
 							(int) $aud['duration'],
-							1 === (int) $lane_n ? -1 : -2
+							1 === (int) $lane_n ? -1 : -2,
+							(int) ( $aud['trim'] ?? 0 )
 						)
 					);
 				}
 			}
-			$spine->appendChild( $gap );
+		}
+
+		foreach ( $nodes as $node ) {
+			$spine->appendChild( $node );
 		}
 
 		$xml = $dom->saveXML();
@@ -492,12 +521,12 @@ final class Storyboards_Export {
 		return __( 'Voice over', 'storyboards' );
 	}
 
-	private static function start_frames( int $sec ): int {
-		return max( 0, (int) round( max( 0, $sec ) * self::FPS ) );
+	private static function start_frames( float $sec ): int {
+		return max( 0, (int) round( max( 0.0, $sec ) * self::FPS ) );
 	}
 
-	private static function duration_frames( int $sec ): int {
-		return max( 1, (int) round( max( 0, $sec ) * self::FPS ) );
+	private static function duration_frames( float $sec ): int {
+		return max( 1, (int) round( max( 0.0, $sec ) * self::FPS ) );
 	}
 
 	private static function filename_slug( string $title ): string {
@@ -606,12 +635,14 @@ final class Storyboards_Export {
 
 			self::append_text( $dom, $item, 'name', (string) $clip['name'] );
 			self::append_text( $dom, $item, 'enabled', 'TRUE' );
-			self::append_text( $dom, $item, 'duration', (string) (int) $clip['duration'] );
+			$trim   = (int) ( $clip['trim'] ?? 0 );
+			$source = (int) ( $clip['source'] ?? $clip['duration'] );
+			self::append_text( $dom, $item, 'duration', (string) $source );
 			$item->appendChild( self::premiere_rate( $dom ) );
 			self::append_text( $dom, $item, 'start', (string) (int) $clip['start'] );
 			self::append_text( $dom, $item, 'end', (string) ( (int) $clip['start'] + (int) $clip['duration'] ) );
-			self::append_text( $dom, $item, 'in', '0' );
-			self::append_text( $dom, $item, 'out', (string) (int) $clip['duration'] );
+			self::append_text( $dom, $item, 'in', (string) $trim );
+			self::append_text( $dom, $item, 'out', (string) ( $trim + (int) $clip['duration'] ) );
 
 			$file = $dom->createElement( 'file' );
 			$file->setAttribute( 'id', $file_id );
@@ -619,7 +650,7 @@ final class Storyboards_Export {
 			self::append_text( $dom, $file, 'name', (string) $clip['name'] );
 			self::append_text( $dom, $file, 'pathurl', 'file://localhost/storyboards/placeholder.wav' );
 			$file->appendChild( self::premiere_rate( $dom ) );
-			self::append_text( $dom, $file, 'duration', (string) (int) $clip['duration'] );
+			self::append_text( $dom, $file, 'duration', (string) $source );
 
 			$fmedia = $dom->createElement( 'media' );
 			$file->appendChild( $fmedia );
@@ -772,7 +803,7 @@ final class Storyboards_Export {
 			foreach ( (array) $timeline[ $lane ] as $clip ) {
 				$cid  = (string) $clip['id'];
 				$aid  = (int) ( $clip['attachment_id'] ?? 0 );
-				$secs = max( 1, (int) round( (int) $clip['duration'] / self::FPS ) );
+				$secs = max( 1, (int) ceil( (int) ( $clip['source'] ?? $clip['duration'] ) / self::FPS ) );
 				$file = self::export_audio_for_fcp( $aid, $work . '/Media', $cid, $secs );
 				$media_map[ $cid ] = array(
 					'src'       => 'Media/' . $file,
@@ -1095,7 +1126,8 @@ final class Storyboards_Export {
 		string $name,
 		int $offset_frames,
 		int $duration_frames,
-		int $lane
+		int $lane,
+		int $trim_frames = 0
 	): DOMElement {
 		$el = $dom->createElement( 'asset-clip' );
 		$el->setAttribute( 'ref', $ref );
@@ -1103,7 +1135,7 @@ final class Storyboards_Export {
 		$el->setAttribute( 'lane', (string) $lane );
 		$el->setAttribute( 'offset', self::fcpxml_time( $offset_frames ) );
 		$el->setAttribute( 'duration', self::fcpxml_time( $duration_frames ) );
-		$el->setAttribute( 'start', '0s' );
+		$el->setAttribute( 'start', self::fcpxml_time( $trim_frames ) );
 		$el->setAttribute( 'srcEnable', 'audio' );
 		return $el;
 	}
