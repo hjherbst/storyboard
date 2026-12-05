@@ -61,7 +61,6 @@ const state = {
   /** Insert marker set by "+" / click in a lane: { lane: 'a_roll'|'b_roll', sec } | null. */
   laneTarget: null,
   /** "Sort by timeline" confirmation: { step, code, ids, placed, unplaced } | null. */
-  pendingSort: null,
 };
 
 const AUDIO_MAX_SEC = 20;
@@ -349,8 +348,6 @@ function render() {
     root.insertAdjacentHTML('beforeend', renderAudioSheet());
   } else if (state.sheet === 'confirmDeleteBoard') {
     root.insertAdjacentHTML('beforeend', renderConfirmDeleteBoard());
-  } else if (state.sheet === 'sortTimeline') {
-    root.insertAdjacentHTML('beforeend', renderSortTimelineSheet());
   }
 
   document.body.classList.toggle(
@@ -495,24 +492,45 @@ function renderBoardView() {
 
   const copyAllScriptsBtn =
     !state.selectMode && state.mode === 'script' && state.scenes.length
-      ? `<button
-          type="button"
-          class="sb-btn sb-script-copy-all"
-          data-action="copy-all-scripts"
-          title="${esc(t.copyAllScripts || 'Copy all scripts')}"
-        >
-          ${copyIconSvg()}
-          <span>${esc(t.copyAllScripts || 'Copy all scripts')}</span>
-        </button>`
+      ? `<div class="sb-menu sb-copy-menu">
+          <button
+            type="button"
+            class="sb-btn sb-script-copy-all"
+            data-action="toggle-copy-menu"
+            aria-expanded="false"
+            aria-haspopup="true"
+          >
+            ${copyIconSvg()}
+            <span>${esc(t.copyScript || 'Copy script')}</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+          <div class="sb-menu-panel" role="menu">
+            <button type="button" class="sb-menu-item" data-action="copy-all-scripts" role="menuitem">
+              ${esc(t.copyAsText || 'Text')}
+            </button>
+            <button type="button" class="sb-menu-item" data-action="copy-scripts-json" role="menuitem">
+              ${esc(t.copyAsJson || 'JSON')}
+            </button>
+          </div>
+        </div>`
       : '';
 
+  // Desktop: inline buttons. Mobile (see CSS): a dropdown with the same options.
   const viewToggle = state.selectMode
     ? ''
     : `<div class="sb-toggle" role="group" aria-label="View mode">
         <button type="button" data-action="mode" data-mode="list" class="${state.mode === 'list' ? 'is-active' : ''}">${esc(t.list)}</button>
         <button type="button" data-action="mode" data-mode="script" class="${state.mode === 'script' ? 'is-active' : ''}">${esc(t.script)}</button>
         <button type="button" data-action="mode" data-mode="timeline" class="${state.mode === 'timeline' ? 'is-active' : ''}">${esc(t.timeline)}</button>
-      </div>`;
+      </div>
+      <label class="sb-view-select">
+        <span class="sb-sr-only">${esc(t.viewMode || 'View mode')}</span>
+        <select data-view-select aria-label="${esc(t.viewMode || 'View mode')}">
+          <option value="list" ${state.mode === 'list' ? 'selected' : ''}>${esc(t.list)}</option>
+          <option value="script" ${state.mode === 'script' ? 'selected' : ''}>${esc(t.script)}</option>
+          <option value="timeline" ${state.mode === 'timeline' ? 'selected' : ''}>${esc(t.timeline)}</option>
+        </select>
+      </label>`;
 
   const boardMenu = canManage
     ? `<div class="sb-menu ${state.boardMenuOpen ? 'is-open' : ''}">
@@ -558,13 +576,6 @@ function renderBoardView() {
           <button type="button" class="sb-menu-item" data-action="export-fcp-media" data-id="${board.id}" role="menuitem">
             ${esc(t.exportFcpMedia || 'Export Final Cut + Media')}
           </button>
-          ${
-            state.scenes.length
-              ? `<button type="button" class="sb-menu-item" data-action="sort-by-timeline" role="menuitem">
-            ${esc(t.sortByTimeline || 'Sort by timeline')}
-          </button>`
-              : ''
-          }
           <button type="button" class="sb-menu-item is-danger" data-action="delete-board" data-id="${board.id}" role="menuitem">
             ${esc(t.delete)}
           </button>
@@ -733,19 +744,33 @@ function estimateSpeakSec(text) {
     .split(/\s+/)
     .filter(Boolean).length;
   if (!words) return 0;
-  return Math.max(1, Math.round(words / SPEAK_WORDS_PER_SEC));
+  return Math.max(MIN_CLIP_SEC, snapSec(words / SPEAK_WORDS_PER_SEC));
 }
 
 function formatSpeakEstimate(sec) {
   if (!sec) return '';
-  const label = (t.speakEstimate || 'ca. %ds').replace('%d', String(sec));
+  const label = (t.speakEstimate || 'ca. %ds').replace('%d', fmtSec(sec));
   return label;
 }
 
-function scriptDurLabel(script, fallbackSec) {
+/** Clip length that follows the script; null when there is no script. */
+function autoDurationFor(script) {
+  const sec = estimateSpeakSec(script);
+  if (!sec) return null;
+  return Math.min(MAX_CLIP_SEC, sec);
+}
+
+function scriptDurLabel(script, scene) {
   const text = String(script || '').trim();
-  if (!text) return `${fmtSec(fallbackSec || 3)}s`;
+  if (!text || scene?.duration_auto === false) return `${fmtSec(scene?.duration_sec || 3)}s`;
   return formatSpeakEstimate(estimateSpeakSec(text));
+}
+
+function scriptDurHint(script, scene) {
+  if (!String(script || '').trim()) return '';
+  return scene?.duration_auto === false
+    ? t.durationManualHint || 'Duration set manually'
+    : t.speakEstimateHint || '';
 }
 
 function copyIconSvg() {
@@ -767,6 +792,41 @@ function collectAllScriptsText() {
     .map((s) => liveScriptText(s.id).trim())
     .filter(Boolean)
     .join('\n\n');
+}
+
+function liveNotesText(sceneId) {
+  const ta = root.querySelector(`.sb-script-notes-input[data-notes-id="${sceneId}"]`);
+  if (ta) return ta.value;
+  const scene = state.scenes.find((s) => Number(s.id) === Number(sceneId));
+  return scene?.description || '';
+}
+
+/** All scenes as JSON, so an AI can be asked about a single scene by its id. */
+function collectScriptsJson() {
+  const scenes = state.scenes.map((s, index) => {
+    const script = liveScriptText(s.id).trim();
+    const auto = s.duration_auto !== false ? autoDurationFor(script) : null;
+    const placed = isPlaced(s);
+    return {
+      id: Number(s.id),
+      position: index + 1,
+      title: s.title || '',
+      role: s.role,
+      duration_sec: auto ?? Number(s.duration_sec),
+      duration_source: auto != null ? 'script' : 'manual',
+      on_timeline: placed,
+      ...(placed ? { start_sec: Number(s.start_sec) } : {}),
+      description: liveNotesText(s.id).trim(),
+      script,
+      ...(s.image_url ? { image_url: s.image_url } : {}),
+    };
+  });
+  const board = {
+    id: Number(state.board?.id),
+    title: state.board?.title || '',
+    aspect_ratio: state.board?.aspect_ratio || '16:9',
+  };
+  return JSON.stringify({ board, scenes }, null, 2);
 }
 
 async function copyTextToClipboard(text) {
@@ -796,7 +856,8 @@ function renderScriptView() {
     .map((s) => {
       const script = String(s.script || '');
       const trimmed = script.trim();
-      const durLabel = scriptDurLabel(script, s.duration_sec);
+      const durLabel = scriptDurLabel(script, s);
+      const durHint = scriptDurHint(script, s);
       const selected = isSceneSelected(s.id);
       const action = selecting
         ? 'toggle-scene-select'
@@ -853,7 +914,7 @@ function renderScriptView() {
             <div class="sb-script-shot-meta">
               <span class="sb-script-role role-${esc(s.role)}">${esc(roleLabel(s.role))}</span>
               <strong class="sb-script-title">${esc(s.title || t.title)}</strong>
-              <span class="sb-script-dur"${trimmed ? ` title="${esc(t.speakEstimateHint || '')}"` : ''}>${esc(durLabel)}</span>
+              <span class="sb-script-dur"${durHint ? ` title="${esc(durHint)}"` : ''}>${esc(durLabel)}</span>
             </div>
           </button>
           <div class="sb-script-text-wrap">
@@ -928,10 +989,10 @@ function syncScriptRowDuration(ta) {
   const id = Number(ta.dataset.scriptId);
   const scene = state.scenes.find((s) => Number(s.id) === id);
   const text = ta.value;
-  const trimmed = text.trim();
-  durEl.textContent = scriptDurLabel(text, scene?.duration_sec);
-  if (trimmed) {
-    durEl.title = t.speakEstimateHint || '';
+  durEl.textContent = scriptDurLabel(text, scene);
+  const hint = scriptDurHint(text, scene);
+  if (hint) {
+    durEl.title = hint;
   } else {
     durEl.removeAttribute('title');
   }
@@ -955,11 +1016,28 @@ function bindScriptField(ta, { idKey, field, onInput }) {
     const prev = ta.dataset.savedValue ?? '';
     if (next === prev) return;
     try {
-      const updated = await api.updateScene(id, { [field]: next });
+      const payload = { [field]: next };
+      let moved = [];
+      const current = state.scenes.find((s) => Number(s.id) === id);
+      if (field === 'script' && current) {
+        if (!next.trim()) {
+          payload.duration_auto = true;
+        } else if (current.duration_auto !== false) {
+          const duration = autoDurationFor(next);
+          payload.duration_sec = duration;
+          const plan = replanPlacedScene(current, current.role, duration);
+          if (plan) {
+            payload.start_sec = plan.start;
+            moved = plan.moved;
+          }
+        }
+      }
+      const updated = await api.updateScene(id, payload);
       ta.dataset.savedValue = updated[field] ?? next;
       state.scenes = state.scenes.map((s) =>
         Number(s.id) === id ? { ...s, ...updated, [field]: updated[field] ?? next } : s
       );
+      if (moved.length) await saveTimelineItems(moved);
       onInput?.(ta);
     } catch (err) {
       ta.value = prev;
@@ -1054,6 +1132,16 @@ function planLaneInsert(lane, desiredStart, dur, movingId = null) {
     cursor = next + c.dur;
   }
   return { start: snapSec(start), moved };
+}
+
+/**
+ * Placed A/B scenes keep their position; a new role or length must not overlap neighbours.
+ * Returns the new start and the clips to push back, or null when nothing needs replanning.
+ */
+function replanPlacedScene(original, role, duration) {
+  if (!original || !isPlaced(original) || (role !== 'a_roll' && role !== 'b_roll')) return null;
+  if (role === original.role && Math.abs(duration - sceneDur(original)) <= 1e-6) return null;
+  return planLaneInsert(role, Number(original.start_sec) || 0, duration, original.id);
 }
 
 /** Save several scene placements in one request; replaces state.scenes. */
@@ -1646,62 +1734,6 @@ function renderConfirmDeleteBoard() {
   `;
 }
 
-function renderSortTimelineSheet() {
-  const pending = state.pendingSort;
-  if (!pending) return '';
-
-  const preview = (t.sortTimelinePreview || '%1$d scenes will be re-sorted, %2$d not placed scenes go to the end.')
-    .replace('%1$d', String(pending.placed))
-    .replace('%2$d', String(pending.unplaced));
-
-  const stepOne = `
-    <p class="sb-confirm-body">${esc(t.sortTimelineBody || 'The board order of all scenes is rewritten to match their position on the timeline (A-roll before B-roll at the same start). Board and script view change accordingly.')}</p>
-    <p class="sb-confirm-warn">${esc(preview)}</p>
-    <div class="sb-sheet-actions">
-      <button type="button" class="sb-btn" data-action="cancel-sort">${esc(t.cancel)}</button>
-      <button type="button" class="sb-btn sb-btn-primary" data-action="sort-continue">${esc(t.sortTimelineContinue || 'Continue')}</button>
-    </div>`;
-
-  const stepTwo = `
-    <p class="sb-confirm-warn">${esc(preview)}</p>
-    <div class="sb-field">
-      <label for="sb-sort-code-input">${esc(t.confirmDeleteCodeLabel)}</label>
-      <div class="sb-delete-code-row">
-        <span class="sb-delete-code" aria-hidden="true">${esc(pending.code)}</span>
-        <input
-          id="sb-sort-code-input"
-          name="sort_code"
-          type="text"
-          inputmode="numeric"
-          pattern="[0-9]*"
-          maxlength="4"
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-          placeholder="••••"
-        >
-      </div>
-      <p class="sb-confirm-error" id="sb-sort-code-error" hidden>${esc(t.confirmDeleteCodeMismatch)}</p>
-    </div>
-    <div class="sb-sheet-actions">
-      <button type="button" class="sb-btn" data-action="cancel-sort">${esc(t.cancel)}</button>
-      <button type="button" class="sb-btn sb-btn-primary" id="sb-confirm-sort" data-action="confirm-sort" disabled>${esc(t.sortTimelineConfirm || 'Sort now')}</button>
-    </div>`;
-
-  return `
-    <div class="sb-overlay" role="dialog" aria-modal="true" aria-labelledby="sb-sort-title">
-      <div class="sb-sheet sb-sheet-confirm" data-stop>
-        <div class="sb-sheet-top">
-          <button type="button" class="sb-sheet-close sb-icon-btn" data-action="cancel-sort" aria-label="${esc(t.close)}">✕</button>
-        </div>
-        <h2 id="sb-sort-title">${esc(t.sortTimelineTitle || 'Sort board by timeline?')}</h2>
-        <div class="sb-sheet-confirm-body">
-          ${pending.step === 2 ? stepTwo : stepOne}
-        </div>
-      </div>
-    </div>`;
-}
-
 function renderNewBoardSheet() {
   const draft = state.boardDraft;
   const aspect = draft.aspect_ratio || '16:9';
@@ -1767,6 +1799,7 @@ function renderBoardCoverSheet() {
         <div class="sb-sheet-top">
           <button type="button" class="sb-sheet-close sb-icon-btn" data-action="close-sheet" aria-label="${esc(t.close)}">✕</button>
         </div>
+        <div class="sb-sheet-confirm-body sb-sheet-cover">
         <h2>${esc(t.boardCover || 'Cover image')}</h2>
         <p class="sb-muted">${esc(t.boardCoverHint || '')}</p>
         <div class="sb-field sb-field-photo">
@@ -1803,6 +1836,7 @@ function renderBoardCoverSheet() {
               </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>
@@ -1977,13 +2011,13 @@ function renderSceneSheet() {
             </div>
             <p class="sb-view-meta">${esc(roleLabel(scene.role))} · ${esc(fmtSec(scene.duration_sec || 3))}s</p>
             ${
-              scene.description
-                ? `<div class="sb-field"><label>${esc(t.description)}</label><p class="sb-view-text">${esc(scene.description)}</p></div>`
+              scene.script
+                ? `<div class="sb-field"><label>${esc(t.script)}</label><p class="sb-view-text">${esc(scene.script)}</p></div>`
                 : ''
             }
             ${
-              scene.script
-                ? `<div class="sb-field"><label>${esc(t.script)}</label><p class="sb-view-text">${esc(scene.script)}</p></div>`
+              scene.description
+                ? `<div class="sb-field"><label>${esc(t.description)}</label><p class="sb-view-text">${esc(scene.description)}</p></div>`
                 : ''
             }
           </div>
@@ -2071,17 +2105,19 @@ function renderSceneSheet() {
             <div class="sb-field sb-field-duration sb-field-text">
               <label for="sb-scene-duration">${esc(t.duration)}</label>
               <input id="sb-scene-duration" name="duration_sec" type="number" min="${MIN_CLIP_SEC}" max="${MAX_CLIP_SEC}" step="${TIMELINE_STEP}" value="${esc(scene.duration_sec || 3)}">
+              <input type="hidden" name="duration_auto" id="sb-duration-auto" value="${scene.duration_auto === false ? '0' : '1'}">
+              <button type="button" class="sb-duration-reset" id="sb-duration-reset" hidden></button>
             </div>
-          </div>
-
-          <div class="sb-field sb-field-text">
-            <label for="sb-scene-desc">${esc(t.description)}</label>
-            <textarea id="sb-scene-desc" name="description" rows="3">${esc(scene.description || '')}</textarea>
           </div>
 
           <div class="sb-field sb-field-text">
             <label for="sb-scene-script">${esc(t.script)}</label>
             <textarea id="sb-scene-script" name="script" rows="3">${esc(scene.script || '')}</textarea>
+          </div>
+
+          <div class="sb-field sb-field-text">
+            <label for="sb-scene-desc">${esc(t.description)}</label>
+            <textarea id="sb-scene-desc" name="description" rows="3">${esc(scene.description || '')}</textarea>
           </div>
 
           <div class="sb-sheet-actions">
@@ -2190,6 +2226,7 @@ function emptySceneDraft() {
     script: '',
     role: 'a_roll',
     duration_sec: 3,
+    duration_auto: true,
     image_url: null,
     image_id: null,
   };
@@ -2202,6 +2239,7 @@ function sceneSnapshot(scene) {
     script: scene?.script || '',
     role: scene?.role || 'a_roll',
     duration_sec: Number(scene?.duration_sec) || 3,
+    duration_auto: scene?.duration_auto !== false,
     removePhoto: !!state.removePhoto,
     hasPendingPhoto: !!state.pendingPhoto,
   });
@@ -2248,6 +2286,7 @@ function syncFormsIntoState() {
       script: sceneForm.script.value,
       role: sceneForm.role.value,
       duration_sec: Number(sceneForm.duration_sec.value) || 3,
+      duration_auto: sceneForm.duration_auto.value === '1',
     };
   }
 
@@ -2352,7 +2391,6 @@ function discardSheetState() {
   cleanupPendingCover();
   state.sheet = null;
   state.pendingDeleteBoard = null;
-  state.pendingSort = null;
   state.editingScene = null;
   state.sceneBaseline = null;
   state.editingAudio = null;
@@ -2412,20 +2450,13 @@ function bindOverlayDismiss() {
       return;
     }
 
-    if (state.pendingSort) {
-      state.pendingSort = null;
-      state.sheet = null;
-      render();
-      return;
-    }
-
     closeSheet();
   });
 }
 
 function bindBoardMenuDismiss() {
   if (!state.boardMenuOpen) return;
-  const menu = root.querySelector('.sb-menu:not(.sb-account)');
+  const menu = root.querySelector('.sb-menu:not(.sb-account):not(.sb-copy-menu)');
   if (!menu) return;
 
   const onPointerDown = (e) => {
@@ -2460,9 +2491,66 @@ function bindAccountMenuDismiss() {
   }, 0);
 }
 
+/** Duration field follows the script until it is edited by hand. */
+function bindSceneDuration(form) {
+  const scriptField = form.querySelector('#sb-scene-script');
+  const durationField = form.querySelector('#sb-scene-duration');
+  const autoField = form.querySelector('#sb-duration-auto');
+  const reset = form.querySelector('#sb-duration-reset');
+  if (!scriptField || !durationField || !autoField || !reset) return;
+
+  const refresh = () => {
+    const auto = autoDurationFor(scriptField.value);
+    reset.hidden = auto == null || autoField.value === '1';
+    if (auto != null) {
+      reset.textContent = (t.durationAutoReset || 'Auto (ca. %ds)').replace('%d', fmtSec(auto));
+    }
+  };
+
+  scriptField.addEventListener('input', () => {
+    const auto = autoDurationFor(scriptField.value);
+    if (auto != null && autoField.value === '1') durationField.value = String(auto);
+    refresh();
+  });
+  durationField.addEventListener('input', () => {
+    if (scriptField.value.trim()) autoField.value = '0';
+    refresh();
+  });
+  reset.addEventListener('click', () => {
+    autoField.value = '1';
+    durationField.value = String(autoDurationFor(scriptField.value));
+    refresh();
+    syncFormsIntoState();
+  });
+  refresh();
+}
+
+function setCopyMenuOpen(open) {
+  const menu = root.querySelector('.sb-copy-menu');
+  if (!menu) return;
+  menu.classList.toggle('is-open', open);
+  menu.querySelector('.sb-script-copy-all')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  document.removeEventListener('pointerdown', onCopyMenuOutside, true);
+  if (open) document.addEventListener('pointerdown', onCopyMenuOutside, true);
+}
+
+function onCopyMenuOutside(e) {
+  if (root.querySelector('.sb-copy-menu')?.contains(e.target)) return;
+  document.removeEventListener('pointerdown', onCopyMenuOutside, true);
+  setCopyMenuOpen(false);
+}
+
 function bindEvents() {
   root.querySelectorAll('[data-action]').forEach((el) => {
     el.addEventListener('click', onActionClick);
+  });
+
+  root.querySelectorAll('[data-view-select]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      stopPlayback({ keepHead: true });
+      state.mode = sel.value;
+      render();
+    });
   });
 
   bindOverlayDismiss();
@@ -2503,6 +2591,7 @@ function bindEvents() {
   const sceneForm = root.querySelector('#sb-scene-form');
   if (sceneForm) {
     sceneForm.addEventListener('submit', onSaveScene);
+    bindSceneDuration(sceneForm);
     sceneForm.addEventListener('input', syncFormsIntoState);
     root.querySelectorAll('#sb-role-seg [data-role]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2546,18 +2635,6 @@ function bindEvents() {
         if (btn && !btn.disabled) {
           btn.click();
         }
-      }
-    });
-  }
-
-  const sortCodeInput = root.querySelector('#sb-sort-code-input');
-  if (sortCodeInput) {
-    sortCodeInput.addEventListener('input', syncSortConfirmButton);
-    sortCodeInput.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        const btn = document.getElementById('sb-confirm-sort');
-        if (btn && !btn.disabled) btn.click();
       }
     });
   }
@@ -2635,9 +2712,6 @@ async function onActionClick(e) {
     'new-unplaced-scene',
     'timeline-junction',
     'unplace-scene',
-    'sort-by-timeline',
-    'sort-continue',
-    'confirm-sort',
     'export-premiere',
     'export-fcp',
     'export-fcp-media',
@@ -2726,51 +2800,6 @@ async function onActionClick(e) {
     } catch (err) {
       showToast(err.message || t.errorGeneric);
     }
-    return;
-  }
-
-  if (action === 'sort-by-timeline') {
-    e.stopPropagation();
-    e.preventDefault();
-    state.boardMenuOpen = false;
-    const order = timelineSortedIds();
-    state.pendingSort = { step: 1, code: makeDeleteCode(), ...order };
-    state.sheet = 'sortTimeline';
-    render();
-    return;
-  }
-
-  if (action === 'sort-continue') {
-    if (!state.pendingSort) return;
-    state.pendingSort.step = 2;
-    render();
-    window.setTimeout(() => document.getElementById('sb-sort-code-input')?.focus(), 50);
-    return;
-  }
-
-  if (action === 'cancel-sort') {
-    state.pendingSort = null;
-    state.sheet = null;
-    render();
-    return;
-  }
-
-  if (action === 'confirm-sort') {
-    e.preventDefault();
-    const pending = state.pendingSort;
-    if (!pending) return;
-    const input = document.getElementById('sb-sort-code-input');
-    const typed = (input?.value || '').replace(/\D/g, '');
-    if (typed !== pending.code) {
-      syncSortConfirmButton();
-      return;
-    }
-    const ids = pending.ids;
-    state.pendingSort = null;
-    state.sheet = null;
-    await persistSceneOrder(ids);
-    showToast(t.timelineSorted || 'Board sorted by timeline');
-    render();
     return;
   }
 
@@ -3089,9 +3118,27 @@ async function onActionClick(e) {
     return;
   }
 
+  if (action === 'toggle-copy-menu') {
+    e.preventDefault();
+    e.stopPropagation();
+    setCopyMenuOpen(!el.closest('.sb-copy-menu')?.classList.contains('is-open'));
+    return;
+  }
+
+  if (action === 'copy-scripts-json') {
+    e.preventDefault();
+    e.stopPropagation();
+    setCopyMenuOpen(false);
+    if (await copyTextToClipboard(collectScriptsJson())) {
+      showToast(t.jsonCopied || 'JSON copied');
+    }
+    return;
+  }
+
   if (action === 'copy-all-scripts') {
     e.preventDefault();
     e.stopPropagation();
+    setCopyMenuOpen(false);
     if (await copyTextToClipboard(collectAllScriptsText())) {
       showToast(t.scriptsCopied || t.scriptCopied || 'Scripts copied');
     }
@@ -3400,12 +3447,18 @@ async function persistEditingScene() {
   const scene = state.editingScene;
   if (!scene) return null;
 
+  // Without a script the duration is free and starts following as soon as one is written.
+  const auto = !String(scene.script || '').trim() || scene.duration_auto !== false;
+  const scriptDuration = auto ? autoDurationFor(scene.script) : null;
+
   const payload = {
     title: (scene.title_raw || '').trim(),
     description: scene.description || '',
     script: scene.script || '',
     role: scene.role || 'a_roll',
-    duration_sec: Math.max(MIN_CLIP_SEC, Math.min(MAX_CLIP_SEC, snapSec(Number(scene.duration_sec) || NEW_SCENE_SEC))),
+    duration_sec: scriptDuration
+      ?? Math.max(MIN_CLIP_SEC, Math.min(MAX_CLIP_SEC, snapSec(Number(scene.duration_sec) || NEW_SCENE_SEC))),
+    duration_auto: auto,
   };
 
   let saved;
@@ -3415,16 +3468,10 @@ async function persistEditingScene() {
       payload.image_id = null;
     }
     const original = state.scenes.find((s) => s.id === scene.id);
-    // Placed A/B scenes keep their position; a new role or length must not overlap neighbours.
-    if (original && isPlaced(original) && (payload.role === 'a_roll' || payload.role === 'b_roll')) {
-      const changed =
-        payload.role !== original.role ||
-        Math.abs(payload.duration_sec - sceneDur(original)) > 1e-6;
-      if (changed) {
-        const plan = planLaneInsert(payload.role, Number(original.start_sec) || 0, payload.duration_sec, scene.id);
-        payload.start_sec = plan.start;
-        moved = plan.moved;
-      }
+    const plan = replanPlacedScene(original, payload.role, payload.duration_sec);
+    if (plan) {
+      payload.start_sec = plan.start;
+      moved = plan.moved;
     }
     saved = await api.updateScene(scene.id, payload);
     if (moved.length) {
@@ -4240,41 +4287,6 @@ async function unplaceScene(id) {
   }
 }
 
-/** Board order that matches the timeline: placed scenes by start (A before B), then unplaced. */
-function timelineSortedIds() {
-  const rank = (s) => (s.role === 'a_roll' ? 0 : s.role === 'b_roll' ? 1 : 2);
-  const placed = state.scenes
-    .map((scene, index) => ({ scene, index }))
-    .filter(({ scene }) => isPlaced(scene))
-    .sort(
-      (a, b) =>
-        Number(a.scene.start_sec) - Number(b.scene.start_sec) ||
-        rank(a.scene) - rank(b.scene) ||
-        a.index - b.index
-    );
-  const rest = state.scenes.filter((scene) => !isPlaced(scene));
-  return {
-    ids: [...placed.map(({ scene }) => Number(scene.id)), ...rest.map((scene) => Number(scene.id))],
-    placed: placed.length,
-    unplaced: rest.length,
-  };
-}
-
-function syncSortConfirmButton() {
-  const pending = state.pendingSort;
-  const input = document.getElementById('sb-sort-code-input');
-  const btn = document.getElementById('sb-confirm-sort');
-  const err = document.getElementById('sb-sort-code-error');
-  if (!pending || !input || !btn) return;
-
-  const typed = (input.value || '').replace(/\D/g, '').slice(0, 4);
-  if (input.value !== typed) input.value = typed;
-
-  const matches = typed.length === 4 && typed === pending.code;
-  btn.disabled = !matches;
-  if (err) err.hidden = typed.length < 4 || matches;
-}
-
 /** Sidebar cards: tap = place, drag (long-press on touch) = drop on a lane. */
 function initUnplacedSidebar() {
   const side = document.getElementById('sb-unplaced');
@@ -4584,7 +4596,12 @@ function onTimelineTrimStart(e) {
         });
         state.audio = state.audio.map((a) => (Number(a.id) === id ? { ...a, ...updated } : a));
       } else {
-        const updated = await api.updateScene(id, { start_sec: next.start, duration_sec: next.dur });
+        const payload = { start_sec: next.start, duration_sec: next.dur };
+        const scene = state.scenes.find((sc) => Number(sc.id) === id);
+        if (Math.abs(next.dur - origin.dur) > 1e-6 && String(scene?.script || '').trim()) {
+          payload.duration_auto = false;
+        }
+        const updated = await api.updateScene(id, payload);
         state.scenes = state.scenes.map((sc) => (Number(sc.id) === id ? { ...sc, ...updated } : sc));
       }
       render();
@@ -5121,7 +5138,7 @@ function isSpacePlaybackKey(e) {
   if (e.code !== 'Space' && e.key !== ' ') return false;
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   if (state.view !== 'board' || state.mode !== 'timeline' || state.selectMode) return false;
-  if (state.sheet || state.pendingSort) return false;
+  if (state.sheet) return false;
   const target = e.target;
   if (target instanceof Element) {
     if (target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return false;

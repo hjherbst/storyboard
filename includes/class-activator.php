@@ -54,6 +54,7 @@ final class Storyboards_Activator {
 			description longtext NOT NULL,
 			script longtext NOT NULL,
 			duration_sec decimal(8,1) NOT NULL DEFAULT 3,
+			duration_auto tinyint(1) NOT NULL DEFAULT 1,
 			start_sec decimal(8,1) DEFAULT NULL,
 			image_id bigint(20) unsigned DEFAULT NULL,
 			created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -154,6 +155,60 @@ final class Storyboards_Activator {
 	}
 
 	/**
+	 * v5: durations follow the script length. Recalculate every scripted scene once,
+	 * then push placed A/B clips back so a lane never overlaps.
+	 */
+	private static function migrate_to_v5(): void {
+		global $wpdb;
+
+		$scenes = self::scenes_table();
+		$rows   = $wpdb->get_results( "SELECT id, script FROM {$scenes}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+		foreach ( (array) $rows as $row ) {
+			$words = preg_split( '/\s+/u', trim( (string) $row->script ), -1, PREG_SPLIT_NO_EMPTY );
+			if ( empty( $words ) ) {
+				continue;
+			}
+			// Same pace as SPEAK_WORDS_PER_SEC in assets/js/app.js.
+			$duration = min( 600.0, max( 0.2, round( count( $words ) / 3.2 * 5 ) / 5 ) );
+			$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$scenes,
+				array(
+					'duration_sec'  => $duration,
+					'duration_auto' => 1,
+				),
+				array( 'id' => (int) $row->id ),
+				array( '%f', '%d' ),
+				array( '%d' )
+			);
+		}
+
+		$placed = $wpdb->get_results( "SELECT id, storyboard_id, role, start_sec, duration_sec FROM {$scenes} WHERE start_sec IS NOT NULL AND role IN ('a_roll','b_roll') ORDER BY storyboard_id ASC, role ASC, start_sec ASC, id ASC" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+		$lane   = '';
+		$cursor = 0.0;
+		foreach ( (array) $placed as $row ) {
+			$key = $row->storyboard_id . ':' . $row->role;
+			if ( $key !== $lane ) {
+				$lane   = $key;
+				$cursor = 0.0;
+			}
+			$start = (float) $row->start_sec;
+			if ( $start < $cursor ) {
+				$start = $cursor;
+				$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+					$scenes,
+					array( 'start_sec' => $start ),
+					array( 'id' => (int) $row->id ),
+					array( '%f' ),
+					array( '%d' )
+				);
+			}
+			$cursor = round( $start + (float) $row->duration_sec, 1 );
+		}
+	}
+
+	/**
 	 * Maybe upgrade schema on version bump.
 	 */
 	public static function maybe_upgrade(): void {
@@ -162,6 +217,10 @@ final class Storyboards_Activator {
 			self::create_tables();
 			if ( version_compare( $current, '4', '<' ) ) {
 				self::migrate_to_v4();
+			}
+			// A fresh install ('0') has no rows, so this is a no-op there.
+			if ( version_compare( $current, '5', '<' ) ) {
+				self::migrate_to_v5();
 			}
 			self::add_capabilities();
 			update_option( 'storyboards_db_version', STORYBOARDS_DB_VERSION );

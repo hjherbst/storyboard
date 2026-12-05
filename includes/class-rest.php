@@ -710,9 +710,10 @@ final class Storyboards_REST {
 				'description'   => sanitize_textarea_field( (string) ( $body['description'] ?? '' ) ),
 				'script'        => sanitize_textarea_field( (string) ( $body['script'] ?? '' ) ),
 				'duration_sec'  => $duration,
+				'duration_auto' => rest_sanitize_boolean( $body['duration_auto'] ?? true ) ? 1 : 0,
 				'start_sec'     => $start,
 			),
-			array( '%d', '%d', '%s', '%s', '%s', '%s', '%f', '%f' )
+			array( '%d', '%d', '%s', '%s', '%s', '%s', '%f', '%d', '%f' )
 		);
 
 		if ( false === $inserted ) {
@@ -768,6 +769,10 @@ final class Storyboards_REST {
 		if ( array_key_exists( 'duration_sec', $body ) ) {
 			$data['duration_sec'] = $this->sanitize_duration( $body['duration_sec'] );
 			$format[]             = '%f';
+		}
+		if ( array_key_exists( 'duration_auto', $body ) ) {
+			$data['duration_auto'] = rest_sanitize_boolean( $body['duration_auto'] ) ? 1 : 0;
+			$format[]              = '%d';
 		}
 		if ( array_key_exists( 'start_sec', $body ) ) {
 			$data['start_sec'] = $this->sanitize_start_nullable( $body['start_sec'] );
@@ -1442,6 +1447,7 @@ final class Storyboards_REST {
 			'description'   => (string) $row->description,
 			'script'        => (string) $row->script,
 			'duration_sec'  => (float) $row->duration_sec,
+			'duration_auto' => (bool) ( $row->duration_auto ?? 1 ),
 			'start_sec'     => isset( $row->start_sec ) ? (float) $row->start_sec : null,
 			'image_id'      => $row->image_id ? (int) $row->image_id : null,
 			'image_url'     => $image_url,

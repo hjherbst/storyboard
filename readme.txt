@@ -4,7 +4,7 @@ Tags: storyboard, video, shotlist, production
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.63
+Stable tag: 1.0.64
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,6 +35,15 @@ Images are compressed in the browser (WebP, max 420px longest edge, target ≤ 7
 Updates are delivered from GitHub Releases (https://github.com/hjherbst/storyboard/releases).
 
 == Changelog ==
+
+= 1.0.64 =
+* Scene duration follows the script length (0.2 s precision) until changed manually (details field or timeline trim)
+* Existing scenes with a script are recalculated once on upgrade
+* Scene details: script above description
+* Script view: "Copy script" menu with plain text or JSON (scene ids, image URLs) for AI context
+* Mobile: view switch (Board, Script, Timeline) as a dropdown
+* Removed "Sort by timeline"
+* Cover image panel: padding fixed
 
 = 1.0.63 =
 * Space bar toggles timeline play/pause from any focus state

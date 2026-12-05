@@ -40,12 +40,18 @@ $i18n = array(
 	'insertSceneAfter'           => __( 'Insert scene after', 'storyboards' ),
 	'insertSceneBetween'         => __( 'Insert scene here', 'storyboards' ),
 	'list'                       => __( 'Board', 'storyboards' ),
+	'viewMode'                   => __( 'View mode', 'storyboards' ),
 	'timeline'                   => __( 'Timeline', 'storyboards' ),
 	'scriptEmpty'                => __( 'No script', 'storyboards' ),
 	'scriptPlaceholder'          => __( 'Write script…', 'storyboards' ),
 	'notesPlaceholder'           => __( 'Notes…', 'storyboards' ),
 	'notesEmpty'                 => __( 'No notes', 'storyboards' ),
-	'copyAllScripts'             => __( 'Copy all scripts', 'storyboards' ),
+	'copyAsText'                 => __( 'Text', 'storyboards' ),
+	'copyAsJson'                 => __( 'JSON', 'storyboards' ),
+	'jsonCopied'                 => __( 'JSON copied', 'storyboards' ),
+	/* translators: %d: seconds estimated from the script */
+	'durationAutoReset'          => __( 'Auto (ca. %ds)', 'storyboards' ),
+	'durationManualHint'         => __( 'Duration set manually', 'storyboards' ),
 	'copyScript'                 => __( 'Copy script', 'storyboards' ),
 	'scriptCopied'               => __( 'Script copied', 'storyboards' ),
 	'scriptsCopied'              => __( 'Scripts copied', 'storyboards' ),
@@ -150,13 +156,6 @@ $i18n = array(
 	'placeAtTarget'              => __( 'Click a scene to place it at the marker.', 'storyboards' ),
 	'placeAtPlayhead'            => __( 'Click a scene to place it at the playhead, or drag it onto the timeline.', 'storyboards' ),
 	'removeFromTimeline'         => __( 'Remove from timeline', 'storyboards' ),
-	'sortByTimeline'             => __( 'Sort by timeline', 'storyboards' ),
-	'sortTimelineTitle'          => __( 'Sort board by timeline?', 'storyboards' ),
-	'sortTimelineBody'           => __( 'The board order of all scenes is rewritten to match their position on the timeline (A-roll before B-roll at the same start). Board and script view change accordingly.', 'storyboards' ),
-	'sortTimelinePreview'        => __( '%1$d scenes will be re-sorted, %2$d not placed scenes go to the end.', 'storyboards' ),
-	'sortTimelineContinue'       => __( 'Continue', 'storyboards' ),
-	'sortTimelineConfirm'        => __( 'Sort now', 'storyboards' ),
-	'timelineSorted'             => __( 'Board sorted by timeline', 'storyboards' ),
 );
 
 $return_slug = Storyboards_Rewrite::requested_board_slug();
