@@ -50,6 +50,7 @@ final class Storyboards_Activator {
 			storyboard_id bigint(20) unsigned NOT NULL,
 			sort_order int(11) NOT NULL DEFAULT 0,
 			role varchar(20) NOT NULL DEFAULT 'a_roll',
+			color varchar(20) NOT NULL DEFAULT '',
 			title varchar(255) NOT NULL DEFAULT '',
 			description longtext NOT NULL,
 			script longtext NOT NULL,

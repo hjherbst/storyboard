@@ -4,7 +4,7 @@ Tags: storyboard, video, shotlist, production
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.64
+Stable tag: 1.0.65
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,6 +35,13 @@ Images are compressed in the browser (WebP, max 420px longest edge, target ≤ 7
 Updates are delivered from GitHub Releases (https://github.com/hjherbst/storyboard/releases).
 
 == Changelog ==
+
+= 1.0.65 =
+* Script view: scene colors (8 colors) to mark scenes at the same location, with a color stripe per row
+* Select mode: color several scenes at once
+* Script view: filter scenes by color
+* "Copy as JSON" includes the scene color
+* Database schema 6: new `color` column on scenes (added automatically on upgrade)
 
 = 1.0.64 =
 * Scene duration follows the script length (0.2 s precision) until changed manually (details field or timeline trim)

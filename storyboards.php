@@ -3,7 +3,7 @@
  * Plugin Name:       Storyboards
  * Plugin URI:        https://strgl.de
  * Description:       Mobile-first storyboards for video production. Collect shots, scripts, and reference photos.
- * Version:           1.0.64
+ * Version:           1.0.65
  * Requires at least: 6.0
  * Requires PHP:      8.0
  * Author:            STRGL
@@ -19,11 +19,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'STORYBOARDS_VERSION', '1.0.64' );
+define( 'STORYBOARDS_VERSION', '1.0.65' );
 define( 'STORYBOARDS_FILE', __FILE__ );
 define( 'STORYBOARDS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'STORYBOARDS_URL', plugin_dir_url( __FILE__ ) );
-define( 'STORYBOARDS_DB_VERSION', '5' );
+define( 'STORYBOARDS_DB_VERSION', '6' );
 
 require_once STORYBOARDS_PATH . 'includes/class-activator.php';
 require_once STORYBOARDS_PATH . 'includes/class-cpt.php';

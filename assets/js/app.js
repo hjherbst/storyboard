@@ -8,12 +8,15 @@ const canManage = !!cfg.canManage;
 const readOnly = !canManage;
 const isLoggedIn = !!cfg.isLoggedIn;
 
+const SCENE_COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown'];
+
 const state = {
   view: 'boards', // boards | board
   boards: [],
   board: null,
   scenes: [],
   mode: 'list', // list | script | timeline
+  scriptColorFilter: '', // '' = all, 'none' = without color, else color key
   selectMode: false,
   selectedSceneIds: [],
   selectAnchorId: null, // last plain-clicked scene for Shift+range select
@@ -239,6 +242,7 @@ function applyBoardData(data, { resetUi = true } = {}) {
     disposePlaybackAudio();
     state.view = 'board';
     state.mode = 'list';
+    state.scriptColorFilter = '';
     state.sheet = null;
     state.selectMode = false;
     state.selectedSceneIds = [];
@@ -619,6 +623,139 @@ function isSceneSelected(id) {
   return state.selectedSceneIds.includes(Number(id));
 }
 
+function sceneColorLabel(color) {
+  return color ? t[`color_${color}`] || color : t.noColor || 'No color';
+}
+
+/** Swatch dropdown; `action` receives data-color (and data-id when given). */
+function colorMenuHtml({ action, id = null, current = null, triggerClass, triggerHtml, disabled = false }) {
+  const idAttr = id == null ? '' : ` data-id="${id}"`;
+  const label = t.sceneColor || 'Scene color';
+  const swatches = ['', ...SCENE_COLORS]
+    .map(
+      (c) => `<button
+          type="button"
+          class="sb-swatch ${current === c ? 'is-active' : ''}"
+          data-action="${action}"
+          data-color="${c}"${idAttr}
+          role="menuitem"
+          aria-label="${esc(sceneColorLabel(c))}"
+          title="${esc(sceneColorLabel(c))}"
+        ></button>`
+    )
+    .join('');
+  return `<div class="sb-menu sb-color-menu">
+      <button
+        type="button"
+        class="${triggerClass}"
+        data-action="toggle-color-menu"
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-label="${esc(label)}"
+        title="${esc(label)}"
+        ${disabled ? 'disabled' : ''}
+      >${triggerHtml}</button>
+      <div class="sb-menu-panel" role="menu">${swatches}</div>
+    </div>`;
+}
+
+function setColorMenuOpen(menu) {
+  root.querySelectorAll('.sb-color-menu').forEach((m) => {
+    const open = m === menu;
+    m.classList.toggle('is-open', open);
+    m.querySelector('[data-action="toggle-color-menu"]')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.removeEventListener('pointerdown', onColorMenuOutside, true);
+  document.removeEventListener('keydown', onColorMenuKey);
+  if (menu) {
+    document.addEventListener('pointerdown', onColorMenuOutside, true);
+    document.addEventListener('keydown', onColorMenuKey);
+  }
+}
+
+function onColorMenuOutside(e) {
+  if (root.querySelector('.sb-color-menu.is-open')?.contains(e.target)) return;
+  setColorMenuOpen(null);
+}
+
+function onColorMenuKey(e) {
+  if (e.key === 'Escape') setColorMenuOpen(null);
+}
+
+/** The filter only applies outside select mode and while it still matches a scene. */
+function activeColorFilter() {
+  const filter = state.scriptColorFilter;
+  if (!filter || (state.selectMode && canManage)) return '';
+  const match = filter === 'none' ? '' : filter;
+  return state.scenes.some((s) => (s.color || '') === match) ? filter : '';
+}
+
+function renderColorFilter(filter) {
+  const used = SCENE_COLORS.filter((c) => state.scenes.some((s) => s.color === c));
+  if (!used.length || (state.selectMode && canManage)) return '';
+  const chip = (value, label, dot) => `<button
+      type="button"
+      class="sb-color-chip ${filter === value ? 'is-active' : ''}"
+      data-action="script-color-filter"
+      data-color="${value}"
+      aria-pressed="${filter === value ? 'true' : 'false'}"
+      title="${esc(label)}"
+    >${dot ? `<span class="sb-swatch" data-color="${value}" aria-hidden="true"></span><span class="sb-sr-only">${esc(label)}</span>` : esc(label)}</button>`;
+  const hasUncolored = state.scenes.some((s) => !s.color);
+  return `<div class="sb-color-filter" role="group" aria-label="${esc(t.sceneColor || 'Scene color')}">
+      ${chip('', t.allColors || 'All', false)}
+      ${used.map((c) => chip(c, sceneColorLabel(c), true)).join('')}
+      ${hasUncolored ? chip('none', t.noColor || 'No color', false) : ''}
+    </div>`;
+}
+
+/** Keep typed but not yet saved text across a re-render (blur starts the save). */
+function flushScriptFields() {
+  const active = document.activeElement;
+  if (active?.matches?.('.sb-script-input, .sb-script-notes-input')) active.blur();
+  root.querySelectorAll('.sb-script-input, .sb-script-notes-input').forEach((ta) => {
+    const isScript = ta.classList.contains('sb-script-input');
+    const id = Number(isScript ? ta.dataset.scriptId : ta.dataset.notesId);
+    const scene = state.scenes.find((s) => Number(s.id) === id);
+    if (scene) scene[isScript ? 'script' : 'description'] = ta.value;
+  });
+}
+
+function setLocalSceneColor(ids, color) {
+  state.scenes = state.scenes.map((s) => (ids.includes(Number(s.id)) ? { ...s, color } : s));
+}
+
+async function setSceneColor(id, color) {
+  const previous = state.scenes.find((s) => Number(s.id) === id)?.color || '';
+  if (previous === color) return;
+  flushScriptFields();
+  setLocalSceneColor([id], color);
+  render();
+  try {
+    await api.updateScene(id, { color });
+  } catch (err) {
+    setLocalSceneColor([id], previous);
+    flushScriptFields();
+    render();
+    showToast(err.message || t.errorGeneric);
+  }
+}
+
+async function bulkSetSceneColor(color) {
+  const ids = state.selectedSceneIds.map(Number);
+  if (!state.board?.id || !ids.length) return;
+  try {
+    setLoading(true);
+    await api.updateTimeline(state.board.id, ids.map((id) => ({ id, color })));
+    setLocalSceneColor(ids, color);
+    render();
+  } catch (err) {
+    showToast(err.message || t.errorGeneric);
+  } finally {
+    setLoading(false);
+  }
+}
+
 function renderBulkBar() {
   const count = state.selectedSceneIds.length;
   const allSelected = state.scenes.length > 0 && count === state.scenes.length;
@@ -631,6 +768,12 @@ function renderBulkBar() {
         <button type="button" class="sb-btn" data-action="${allSelected ? 'deselect-all-scenes' : 'select-all-scenes'}">
           ${esc(allSelected ? t.deselectAll : t.selectAll)}
         </button>
+        ${colorMenuHtml({
+          action: 'bulk-set-color',
+          triggerClass: 'sb-btn',
+          triggerHtml: `${esc(t.sceneColor || 'Scene color')} ▴`,
+          disabled: !count,
+        })}
         <button
           type="button"
           class="sb-btn sb-btn-danger"
@@ -812,6 +955,7 @@ function collectScriptsJson() {
       position: index + 1,
       title: s.title || '',
       role: s.role,
+      ...(s.color ? { color: s.color } : {}),
       duration_sec: auto ?? Number(s.duration_sec),
       duration_source: auto != null ? 'script' : 'manual',
       on_timeline: placed,
@@ -852,7 +996,12 @@ function renderScriptView() {
     return `<p class="sb-empty">${esc(t.noScenes)}</p>`;
   }
 
-  const rows = state.scenes
+  const filter = activeColorFilter();
+  const visible = filter
+    ? state.scenes.filter((s) => (s.color || '') === (filter === 'none' ? '' : filter))
+    : state.scenes;
+
+  const rows = visible
     .map((s) => {
       const script = String(s.script || '');
       const trimmed = script.trim();
@@ -866,7 +1015,8 @@ function renderScriptView() {
           : 'view-scene';
       const notes = String(s.description || '');
       const notesTrimmed = notes.trim();
-      const showInsert = canManage && !selecting;
+      // Inserting or reordering within a filtered list would misplace scenes.
+      const showInsert = canManage && !selecting && !filter;
       const textCell =
         canManage && !selecting
           ? `<textarea
@@ -892,14 +1042,14 @@ function renderScriptView() {
             ? `<p>${esc(notes)}</p>`
             : `<p class="sb-script-empty">${esc(t.notesEmpty || 'No notes')}</p>`;
       return `
-        <article class="sb-script-row role-${esc(s.role)}${selected ? ' is-selected' : ''}" data-script-row="${s.id}" data-id="${s.id}">
+        <article class="sb-script-row role-${esc(s.role)}${selected ? ' is-selected' : ''}" data-script-row="${s.id}" data-id="${s.id}" data-color="${esc(s.color || '')}">
           ${
             selecting
               ? `<label class="sb-scene-check sb-script-check">
                   <input type="checkbox" data-action="toggle-scene-select" data-id="${s.id}" ${selected ? 'checked' : ''} />
                   <span class="sb-sr-only">${esc(t.selectScenes)}</span>
                 </label>`
-              : canManage
+              : canManage && !filter
                 ? `<div class="sb-script-handle" aria-label="Reorder">⠿</div>`
                 : ''
           }
@@ -922,14 +1072,24 @@ function renderScriptView() {
             ${
               selecting
                 ? ''
-                : `<button
+                : `<div class="sb-script-tools"><button
               type="button"
               class="sb-icon-btn sb-script-copy"
               data-action="copy-scene-script"
               data-id="${s.id}"
               aria-label="${esc(t.copyScript || 'Copy script')}"
               title="${esc(t.copyScript || 'Copy script')}"
-            >${copyIconSvg()}</button>`
+            >${copyIconSvg()}</button>${
+              canManage
+                ? colorMenuHtml({
+                    action: 'set-scene-color',
+                    id: s.id,
+                    current: s.color || '',
+                    triggerClass: 'sb-icon-btn sb-script-color',
+                    triggerHtml: `<span class="sb-swatch" data-color="${esc(s.color || '')}" aria-hidden="true"></span>`,
+                  })
+                : ''
+            }</div>`
             }
           </div>
           <div class="sb-script-notes" aria-label="${esc(t.description || 'Description')}">
@@ -941,7 +1101,7 @@ function renderScriptView() {
     .join('');
 
   const addRow =
-    canManage && !selecting
+    canManage && !selecting && !filter
       ? `<article class="sb-script-row sb-script-add">
           <button type="button" class="sb-script-shot sb-script-add-btn" data-action="add-scene">
             <div class="sb-script-thumb ${aspectClass(aspect)}">
@@ -970,8 +1130,8 @@ function renderScriptView() {
     return `<p class="sb-empty">${esc(t.noScenes)}</p>`;
   }
 
-  const sortableAttr = canManage && !selecting ? 'id="sb-script-sortable"' : '';
-  return `<div class="sb-script-view ${selecting ? 'is-selecting' : ''}" ${sortableAttr} role="list">${rows}${addRow}</div>`;
+  const sortableAttr = canManage && !selecting && !filter ? 'id="sb-script-sortable"' : '';
+  return `${renderColorFilter(filter)}<div class="sb-script-view ${selecting ? 'is-selecting' : ''}" ${sortableAttr} role="list">${rows}${addRow}</div>`;
 }
 
 function autosizeScriptField(ta) {
@@ -1035,11 +1195,13 @@ function bindScriptField(ta, { idKey, field, onInput }) {
       const updated = await api.updateScene(id, payload);
       ta.dataset.savedValue = updated[field] ?? next;
       state.scenes = state.scenes.map((s) =>
-        Number(s.id) === id ? { ...s, ...updated, [field]: updated[field] ?? next } : s
+        Number(s.id) === id ? { ...s, ...updated, color: s.color, [field]: updated[field] ?? next } : s
       );
       if (moved.length) await saveTimelineItems(moved);
       onInput?.(ta);
     } catch (err) {
+      const failed = state.scenes.find((s) => Number(s.id) === id);
+      if (failed) failed[field] = prev;
       ta.value = prev;
       autosizeScriptField(ta);
       onInput?.(ta);
@@ -2704,6 +2866,9 @@ async function onActionClick(e) {
     'select-all-scenes',
     'deselect-all-scenes',
     'bulk-delete-scenes',
+    'toggle-color-menu',
+    'set-scene-color',
+    'bulk-set-color',
     'stop-record',
     'edit-audio',
     'delete-audio',
@@ -3114,6 +3279,35 @@ async function onActionClick(e) {
   if (action === 'mode') {
     stopPlayback({ keepHead: true });
     state.mode = el.dataset.mode;
+    render();
+    return;
+  }
+
+  if (action === 'toggle-color-menu') {
+    e.preventDefault();
+    e.stopPropagation();
+    const menu = el.closest('.sb-color-menu');
+    setColorMenuOpen(menu?.classList.contains('is-open') ? null : menu);
+    return;
+  }
+
+  if (action === 'set-scene-color') {
+    e.stopPropagation();
+    setColorMenuOpen(null);
+    await setSceneColor(Number(el.dataset.id), el.dataset.color || '');
+    return;
+  }
+
+  if (action === 'bulk-set-color') {
+    e.stopPropagation();
+    setColorMenuOpen(null);
+    await bulkSetSceneColor(el.dataset.color || '');
+    return;
+  }
+
+  if (action === 'script-color-filter') {
+    flushScriptFields();
+    state.scriptColorFilter = el.dataset.color || '';
     render();
     return;
   }
@@ -3615,7 +3809,7 @@ function initScriptSortable() {
     ghostClass: 'sb-sortable-ghost',
     delay: 120,
     delayOnTouchOnly: true,
-    filter: '.sb-script-input, .sb-script-notes-input, .sb-script-copy, .sb-insert-after',
+    filter: '.sb-script-input, .sb-script-notes-input, .sb-script-copy, .sb-color-menu, .sb-insert-after',
     preventOnFilter: false,
     onEnd: async () => {
       const ids = [...el.querySelectorAll('.sb-script-row[data-id]')].map((n) => Number(n.dataset.id));

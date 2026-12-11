@@ -706,6 +706,7 @@ final class Storyboards_REST {
 				'storyboard_id' => (int) $board->ID,
 				'sort_order'    => $max + 1,
 				'role'          => $role,
+				'color'         => $this->sanitize_color( $body['color'] ?? '' ),
 				'title'         => $title,
 				'description'   => sanitize_textarea_field( (string) ( $body['description'] ?? '' ) ),
 				'script'        => sanitize_textarea_field( (string) ( $body['script'] ?? '' ) ),
@@ -713,7 +714,7 @@ final class Storyboards_REST {
 				'duration_auto' => rest_sanitize_boolean( $body['duration_auto'] ?? true ) ? 1 : 0,
 				'start_sec'     => $start,
 			),
-			array( '%d', '%d', '%s', '%s', '%s', '%s', '%f', '%d', '%f' )
+			array( '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%f', '%d', '%f' )
 		);
 
 		if ( false === $inserted ) {
@@ -765,6 +766,10 @@ final class Storyboards_REST {
 		if ( array_key_exists( 'role', $body ) ) {
 			$data['role'] = $this->sanitize_role( $body['role'] );
 			$format[]     = '%s';
+		}
+		if ( array_key_exists( 'color', $body ) ) {
+			$data['color'] = $this->sanitize_color( $body['color'] );
+			$format[]      = '%s';
 		}
 		if ( array_key_exists( 'duration_sec', $body ) ) {
 			$data['duration_sec'] = $this->sanitize_duration( $body['duration_sec'] );
@@ -962,6 +967,10 @@ final class Storyboards_REST {
 			if ( array_key_exists( 'role', $item ) ) {
 				$data['role'] = $this->sanitize_role( $item['role'] );
 				$format[]     = '%s';
+			}
+			if ( array_key_exists( 'color', $item ) ) {
+				$data['color'] = $this->sanitize_color( $item['color'] );
+				$format[]      = '%s';
 			}
 			if ( empty( $data ) ) {
 				continue;
@@ -1442,6 +1451,7 @@ final class Storyboards_REST {
 			'storyboard_id' => (int) $row->storyboard_id,
 			'sort_order'    => (int) $row->sort_order,
 			'role'          => (string) $row->role,
+			'color'         => (string) ( $row->color ?? '' ),
 			'title'         => $title,
 			'title_raw'     => (string) $row->title,
 			'description'   => (string) $row->description,
@@ -1754,6 +1764,14 @@ final class Storyboards_REST {
 			'attachment_id' => $row->attachment_id ? (int) $row->attachment_id : null,
 			'url'           => $url,
 		);
+	}
+
+	/**
+	 * Sanitize scene color key; empty string = no color.
+	 */
+	private function sanitize_color( mixed $color ): string {
+		$allowed = array( 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown' );
+		return in_array( $color, $allowed, true ) ? $color : '';
 	}
 
 	/**
