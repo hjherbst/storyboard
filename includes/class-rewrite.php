@@ -240,10 +240,15 @@ final class Storyboards_Rewrite {
 			);
 			$board = $found[0] ?? null;
 			if ( ! ( $board instanceof WP_Post ) || ! Storyboards_CPT::is_board_public( (int) $board->ID ) ) {
+				// Same message for missing and private boards, so slugs cannot be probed.
 				wp_die(
-					esc_html__( 'This storyboard is not available.', 'storyboards' ),
-					esc_html__( 'Not found', 'storyboards' ),
-					array( 'response' => 404 )
+					esc_html__( 'This storyboard does not exist or is not shared for public viewing. Log in to see all boards.', 'storyboards' ),
+					esc_html__( 'Storyboard not available', 'storyboards' ),
+					array(
+						'response'  => 404,
+						'link_url'  => esc_url( self::app_url() ),
+						'link_text' => esc_html__( 'Go to the boards overview', 'storyboards' ),
+					)
 				);
 			}
 		}

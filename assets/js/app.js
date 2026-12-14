@@ -8,7 +8,7 @@ const canManage = !!cfg.canManage;
 const readOnly = !canManage;
 const isLoggedIn = !!cfg.isLoggedIn;
 
-const SCENE_COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown'];
+const SCENE_COLORS = ['red', 'pink', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown'];
 
 const state = {
   view: 'boards', // boards | board
@@ -16,6 +16,7 @@ const state = {
   board: null,
   scenes: [],
   mode: 'list', // list | script | timeline
+  boardUnavailable: false, // read-only visitor could not load the requested board
   scriptColorFilter: '', // '' = all, 'none' = without color, else color key
   selectMode: false,
   selectedSceneIds: [],
@@ -157,9 +158,16 @@ function aspectClass(aspect) {
   return aspect === '9:16' ? 'is-916' : 'is-169';
 }
 
-/** Program length: end of the last clip on any lane (placed scenes + audio). */
+/** Board length: sum of all scenes except voiceover (placed on the timeline or not). */
 function totalDuration() {
-  return programEndSec();
+  return state.scenes
+    .filter((s) => s.role !== 'voiceover')
+    .reduce((sum, s) => sum + (Number(s.duration_sec) || 0), 0);
+}
+
+function syncHeaderTotal() {
+  const el = root.querySelector('.sb-header-board .sb-dur');
+  if (el) el.textContent = `${t.total}: ${formatTotal(totalDuration())}`;
 }
 
 function formatTotal(sec) {
@@ -235,6 +243,7 @@ function applyBoardData(data, { resetUi = true } = {}) {
     aspect_ratio: data.aspect_ratio,
     is_public: !!data.is_public,
   };
+  state.boardUnavailable = false;
   state.scenes = data.scenes || [];
   state.audio = data.audio || [];
   if (resetUi) {
@@ -372,6 +381,9 @@ function render() {
     initScriptInlineEditors();
     initScriptSortable();
   }
+  if (state.view === 'board' && state.mode === 'script') {
+    initScriptPanes();
+  }
   bindBoardMenuDismiss();
   bindAccountMenuDismiss();
 }
@@ -471,6 +483,19 @@ function renderBoardsView() {
 
 function renderBoardView() {
   const board = state.board;
+  if (!board && state.boardUnavailable && !state.loading) {
+    return `
+      <header class="sb-header">
+        <h1>${esc(t.appTitle)}</h1>
+        <div class="sb-header-actions">${renderAccountMenu()}</div>
+      </header>
+      <main class="sb-main">
+        <div class="sb-empty">
+          <p>${esc(t.boardUnavailable || 'This storyboard does not exist or is not shared for public viewing.')}</p>
+          <p><a class="sb-btn" href="${esc(cfg.appBase || '')}">${esc(t.toBoardsOverview || 'Go to the boards overview')}</a></p>
+        </div>
+      </main>`;
+  }
   if (!board) {
     return `<main class="sb-main"><p class="sb-loading">…</p></main>`;
   }
@@ -657,6 +682,74 @@ function colorMenuHtml({ action, id = null, current = null, triggerClass, trigge
       >${triggerHtml}</button>
       <div class="sb-menu-panel" role="menu">${swatches}</div>
     </div>`;
+}
+
+function roleMenuHtml(scene) {
+  const short = scene.role === 'b_roll' ? 'B' : scene.role === 'voiceover' ? 'VO' : 'A';
+  const items = ['a_roll', 'b_roll']
+    .map(
+      (r) => `<button
+          type="button"
+          class="sb-menu-item ${scene.role === r ? 'is-active' : ''}"
+          data-action="set-scene-role"
+          data-id="${scene.id}"
+          data-role="${r}"
+          role="menuitem"
+        >${esc(roleLabel(r))}</button>`
+    )
+    .join('');
+  return `<div class="sb-menu sb-color-menu sb-role-menu">
+      <button
+        type="button"
+        class="sb-icon-btn sb-script-role-btn role-${esc(scene.role)}"
+        data-action="toggle-color-menu"
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-label="${esc(t.role || 'Role')}: ${esc(roleLabel(scene.role))}"
+        title="${esc(t.role || 'Role')}: ${esc(roleLabel(scene.role))}"
+      >${short}</button>
+      <div class="sb-menu-panel" role="menu">${items}</div>
+    </div>`;
+}
+
+async function setSceneRole(id, role) {
+  const scene = state.scenes.find((s) => Number(s.id) === id);
+  if (!scene || scene.role === role) return;
+  flushScriptFields();
+  try {
+    const plan = replanPlacedScene(scene, role, sceneDur(scene));
+    const payload = { role };
+    if (plan) payload.start_sec = plan.start;
+    const updated = await api.updateScene(id, payload);
+    state.scenes = state.scenes.map((s) =>
+      Number(s.id) === id ? { ...s, role: updated.role, start_sec: updated.start_sec } : s
+    );
+    if (plan?.moved?.length) await saveTimelineItems(plan.moved);
+    render();
+  } catch (err) {
+    showToast(err.message || t.errorGeneric);
+    await refreshBoard();
+  }
+}
+
+/** Swipe between script and description (narrow screens); tabs follow the scroll position. */
+function initScriptPanes() {
+  root.querySelectorAll('.sb-script-panes').forEach((panes) => {
+    const tabs = panes.closest('.sb-script-panes-wrap')?.querySelectorAll('.sb-script-pane-tab');
+    if (!tabs?.length) return;
+    let frame = 0;
+    panes.addEventListener(
+      'scroll',
+      () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          const idx = panes.scrollLeft > panes.clientWidth / 2 ? 1 : 0;
+          tabs.forEach((tab, i) => tab.classList.toggle('is-active', i === idx));
+        });
+      },
+      { passive: true }
+    );
+  });
 }
 
 function setColorMenuOpen(menu) {
@@ -1067,8 +1160,21 @@ function renderScriptView() {
               <span class="sb-script-dur"${durHint ? ` title="${esc(durHint)}"` : ''}>${esc(durLabel)}</span>
             </div>
           </button>
-          <div class="sb-script-text-wrap">
+          <div class="sb-script-main">
+          <div class="sb-script-panes-wrap">
+          <div class="sb-script-panes">
+          <div class="sb-script-pane sb-script-text-wrap">
             <div class="sb-script-text">${textCell}</div>
+          </div>
+          <div class="sb-script-pane sb-script-notes" aria-label="${esc(t.description || 'Description')}">
+            ${notesCell}
+          </div>
+          </div>
+          <div class="sb-script-pane-tabs" role="group">
+            <button type="button" class="sb-script-pane-tab is-active" data-action="script-pane" data-pane="0">${esc(t.script)}</button>
+            <button type="button" class="sb-script-pane-tab" data-action="script-pane" data-pane="1">${esc(t.description || 'Description')}</button>
+          </div>
+          </div>
             ${
               selecting
                 ? ''
@@ -1089,11 +1195,8 @@ function renderScriptView() {
                     triggerHtml: `<span class="sb-swatch" data-color="${esc(s.color || '')}" aria-hidden="true"></span>`,
                   })
                 : ''
-            }</div>`
+            }${canManage ? roleMenuHtml(s) : ''}</div>`
             }
-          </div>
-          <div class="sb-script-notes" aria-label="${esc(t.description || 'Description')}">
-            ${notesCell}
           </div>
           ${showInsert ? insertBetweenButton(s.id, { className: 'sb-insert-after sb-insert-after-script' }) : ''}
         </article>`;
@@ -1115,13 +1218,15 @@ function renderScriptView() {
               <strong class="sb-script-title">${esc(t.addScene)}</strong>
             </div>
           </button>
-          <div class="sb-script-text-wrap">
-            <div class="sb-script-text">
-              <p class="sb-script-empty">${esc(t.scriptPlaceholder || 'Write script…')}</p>
+          <div class="sb-script-main">
+            <div class="sb-script-text-wrap">
+              <div class="sb-script-text">
+                <p class="sb-script-empty">${esc(t.scriptPlaceholder || 'Write script…')}</p>
+              </div>
             </div>
-          </div>
-          <div class="sb-script-notes">
-            <p class="sb-script-empty">${esc(t.notesPlaceholder || 'Notes…')}</p>
+            <div class="sb-script-notes">
+              <p class="sb-script-empty">${esc(t.notesPlaceholder || 'Notes…')}</p>
+            </div>
           </div>
         </article>`
       : '';
@@ -1198,6 +1303,7 @@ function bindScriptField(ta, { idKey, field, onInput }) {
         Number(s.id) === id ? { ...s, ...updated, color: s.color, [field]: updated[field] ?? next } : s
       );
       if (moved.length) await saveTimelineItems(moved);
+      syncHeaderTotal();
       onInput?.(ta);
     } catch (err) {
       const failed = state.scenes.find((s) => Number(s.id) === id);
@@ -2868,6 +2974,7 @@ async function onActionClick(e) {
     'bulk-delete-scenes',
     'toggle-color-menu',
     'set-scene-color',
+    'set-scene-role',
     'bulk-set-color',
     'stop-record',
     'edit-audio',
@@ -3295,6 +3402,21 @@ async function onActionClick(e) {
     e.stopPropagation();
     setColorMenuOpen(null);
     await setSceneColor(Number(el.dataset.id), el.dataset.color || '');
+    return;
+  }
+
+  if (action === 'set-scene-role') {
+    e.stopPropagation();
+    setColorMenuOpen(null);
+    await setSceneRole(Number(el.dataset.id), el.dataset.role);
+    return;
+  }
+
+  if (action === 'script-pane') {
+    const panes = el.closest('.sb-script-panes-wrap')?.querySelector('.sb-script-panes');
+    if (panes) {
+      panes.scrollTo({ left: Number(el.dataset.pane) * panes.clientWidth, behavior: 'smooth' });
+    }
     return;
   }
 
@@ -3809,7 +3931,7 @@ function initScriptSortable() {
     ghostClass: 'sb-sortable-ghost',
     delay: 120,
     delayOnTouchOnly: true,
-    filter: '.sb-script-input, .sb-script-notes-input, .sb-script-copy, .sb-color-menu, .sb-insert-after',
+    filter: '.sb-script-input, .sb-script-notes-input, .sb-script-copy, .sb-color-menu, .sb-script-pane-tabs, .sb-insert-after',
     preventOnFilter: false,
     onEnd: async () => {
       const ids = [...el.querySelectorAll('.sb-script-row[data-id]')].map((n) => Number(n.dataset.id));
@@ -5275,6 +5397,7 @@ async function openBoardBySlug(slug, { push = false } = {}) {
       state.view = 'board';
       state.board = null;
       state.scenes = [];
+      state.boardUnavailable = true;
       setDocumentTitle('');
     } else {
       state.view = 'boards';

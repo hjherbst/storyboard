@@ -152,7 +152,7 @@ final class Storyboards_Admin {
 		$rows  = $wpdb->get_results(
 			"SELECT storyboard_id,
 				COUNT(*) AS scene_count,
-				COALESCE(SUM(CASE WHEN role = 'a_roll' THEN duration_sec ELSE 0 END), 0) AS total_duration_sec
+				COALESCE(SUM(CASE WHEN role <> 'voiceover' THEN duration_sec ELSE 0 END), 0) AS total_duration_sec
 			FROM {$table}
 			WHERE storyboard_id IN ({$in})
 			GROUP BY storyboard_id"
@@ -162,7 +162,7 @@ final class Storyboards_Admin {
 		foreach ( (array) $rows as $row ) {
 			$out[ (int) $row->storyboard_id ] = array(
 				'scene_count'        => (int) $row->scene_count,
-				'total_duration_sec' => (int) $row->total_duration_sec,
+				'total_duration_sec' => (int) round( (float) $row->total_duration_sec ),
 			);
 		}
 		return $out;

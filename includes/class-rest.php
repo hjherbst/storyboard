@@ -1235,12 +1235,12 @@ final class Storyboards_REST {
 		$table = Storyboards_Activator::scenes_table();
 		$in    = implode( ',', array_fill( 0, count( $board_ids ), '%d' ) );
 
-		// Program length = end of the last clip on any lane (placed scenes + audio).
+		// Total length = sum of all scenes except voiceover (A- and B-roll, placed or not).
 		// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$sql = $wpdb->prepare(
 			"SELECT storyboard_id,
 				COUNT(*) AS scene_count,
-				COALESCE(MAX(CASE WHEN start_sec IS NOT NULL THEN start_sec + duration_sec END), 0) AS total_duration_sec
+				COALESCE(SUM(CASE WHEN role <> 'voiceover' THEN duration_sec ELSE 0 END), 0) AS total_duration_sec
 			FROM {$table}
 			WHERE storyboard_id IN ({$in})
 			GROUP BY storyboard_id",
@@ -1255,27 +1255,6 @@ final class Storyboards_REST {
 				'scene_count'        => (int) $row->scene_count,
 				'total_duration_sec' => (float) $row->total_duration_sec,
 			);
-		}
-
-		$audio_table = Storyboards_Activator::audio_table();
-		// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$audio_sql  = $wpdb->prepare(
-			"SELECT storyboard_id, MAX(start_sec + duration_sec) AS end_sec
-			FROM {$audio_table}
-			WHERE storyboard_id IN ({$in})
-			GROUP BY storyboard_id",
-			...$board_ids
-		);
-		$audio_rows = $wpdb->get_results( $audio_sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-		foreach ( (array) $audio_rows as $row ) {
-			$bid = (int) $row->storyboard_id;
-			if ( ! isset( $stats[ $bid ] ) ) {
-				$stats[ $bid ] = array(
-					'scene_count'        => 0,
-					'total_duration_sec' => 0.0,
-				);
-			}
-			$stats[ $bid ]['total_duration_sec'] = max( (float) $stats[ $bid ]['total_duration_sec'], (float) $row->end_sec );
 		}
 
 		return $stats;
@@ -1770,7 +1749,7 @@ final class Storyboards_REST {
 	 * Sanitize scene color key; empty string = no color.
 	 */
 	private function sanitize_color( mixed $color ): string {
-		$allowed = array( 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown' );
+		$allowed = array( 'red', 'pink', 'yellow', 'green', 'cyan', 'blue', 'purple', 'brown' );
 		return in_array( $color, $allowed, true ) ? $color : '';
 	}
 

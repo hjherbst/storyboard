@@ -223,6 +223,12 @@ final class Storyboards_Activator {
 			if ( version_compare( $current, '5', '<' ) ) {
 				self::migrate_to_v5();
 			}
+			// v7: the orange scene color became pink.
+			if ( version_compare( $current, '7', '<' ) ) {
+				global $wpdb;
+				$scenes = self::scenes_table();
+				$wpdb->query( "UPDATE {$scenes} SET color = 'pink' WHERE color = 'orange'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			}
 			self::add_capabilities();
 			update_option( 'storyboards_db_version', STORYBOARDS_DB_VERSION );
 		}

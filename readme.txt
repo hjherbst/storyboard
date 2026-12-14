@@ -4,7 +4,7 @@ Tags: storyboard, video, shotlist, production
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 8.0
-Stable tag: 1.0.65
+Stable tag: 1.0.66
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,6 +35,14 @@ Images are compressed in the browser (WebP, max 420px longest edge, target ≤ 7
 Updates are delivered from GitHub Releases (https://github.com/hjherbst/storyboard/releases).
 
 == Changelog ==
+
+= 1.0.66 =
+* Board total now sums all scenes except voiceover (A- and B-roll, placed on the timeline or not); also in the overview and dashboard widget
+* Script view: description editable inline; swipe between script and description on narrow screens
+* Script view: choose A-roll or B-roll per scene from a menu
+* Scene color orange replaced by pink (existing orange scenes are converted on upgrade)
+* Visitors opening a board that is not public see a clear message with a link to the boards overview
+* Database schema 7
 
 = 1.0.65 =
 * Script view: scene colors (8 colors) to mark scenes at the same location, with a color stripe per row

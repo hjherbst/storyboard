@@ -2940,9 +2940,9 @@ a.sb-menu-item {
   --sb-scene-color: #e5484d;
 }
 
-.sb-script-row[data-color="orange"],
-.sb-swatch[data-color="orange"] {
-  --sb-scene-color: #f76b15;
+.sb-script-row[data-color="pink"],
+.sb-swatch[data-color="pink"] {
+  --sb-scene-color: #f472b6;
 }
 
 .sb-script-row[data-color="yellow"],
@@ -3071,4 +3071,124 @@ a.sb-menu-item {
 .sb-color-chip.is-active {
   border-color: var(--sb-text);
   background: var(--sb-surface-2);
+}
+
+/* Script view: script + description as swipeable panes (narrow), columns (wide). */
+.sb-script-main {
+  display: flex;
+  min-width: 0;
+  min-height: 100%;
+  gap: 0.35rem;
+  align-items: stretch;
+}
+
+.sb-script-panes-wrap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.35rem;
+}
+
+.sb-script-panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.sb-script-panes::-webkit-scrollbar {
+  display: none;
+}
+
+.sb-script-panes > .sb-script-pane {
+  display: flex;
+  flex: 0 0 100%;
+  min-width: 0;
+  min-height: 100%;
+  scroll-snap-align: start;
+}
+
+.sb-script-pane-tabs {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.sb-script-pane-tab {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  color: var(--sb-muted);
+  font-size: 0.75rem;
+}
+
+.sb-script-pane-tab.is-active {
+  background: var(--sb-surface-2);
+  color: var(--sb-text);
+}
+
+.sb-app .sb-script-role-btn {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--sb-border);
+  color: var(--sb-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.sb-app .sb-script-role-btn.role-b_roll {
+  color: color-mix(in srgb, #5b3fd4 70%, var(--sb-text));
+  border-color: color-mix(in srgb, #5b3fd4 45%, var(--sb-border));
+}
+
+.sb-color-menu.sb-role-menu.is-open .sb-menu-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 8rem;
+  width: auto;
+  padding: 0.35rem;
+}
+
+.sb-role-menu .sb-menu-item.is-active {
+  background: var(--sb-surface-2);
+  font-weight: 600;
+}
+
+@media (min-width: 900px) {
+  .sb-script-row {
+    grid-template-columns: minmax(7.5rem, 10rem) minmax(0, 1fr);
+  }
+
+  .sb-script-main {
+    display: grid;
+    grid-template-columns: minmax(14rem, 26rem) auto minmax(12rem, 1fr);
+    gap: 0.35rem 0.5rem;
+  }
+
+  .sb-script-panes-wrap,
+  .sb-script-panes {
+    display: contents;
+  }
+
+  .sb-script-pane-tabs {
+    display: none;
+  }
+
+  .sb-script-main .sb-script-text-wrap {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .sb-script-main .sb-script-tools {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .sb-script-main .sb-script-notes {
+    grid-column: 3;
+    grid-row: 1;
+  }
 }
